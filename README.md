@@ -28,8 +28,9 @@
     -   `'overwrite'`：从头开始抓取整个版面。
     -   `'update'`：仅抓取自上次运行以来新增或更新的帖子。
 -   `THREAD_PAGE_TIMEOUT`：单个帖子页面请求的超时时间（秒）。
--   `THREAD_PAGE_RETRIES`：单个帖子页面在可疑或不完整时的局部重试次数。
--   `THREAD_PAGE_RETRY_DELAYS`：单个帖子页面局部重试前的等待时间（秒）。
+-   `PAGE_RETRY_DELAYS`：索引、主题和精华区页面重试前的等待时间（秒）。
+-   `ATTACHMENT_RETRY_DELAYS`：普通附件及精华区附件重试前的等待时间（秒）。
+-   `THREAD_PAGE_RETRY_DELAYS`：主题页面的重试间隔；默认复用 `PAGE_RETRY_DELAYS`。
 
 如需登录，在项目根目录创建 `.env` 文件，写入：
 
@@ -58,6 +59,10 @@ python -m scraper.step_1_index [--board_id BOARD_ID] [--mode MODE]
 
 在`update`模式下，此步骤会从最新帖子开始，获取到上次获取的信息中最晚回复日期的同一天为止。
 
+索引页使用统一的临时错误重试机制。新的 CSV 会先完整抓取并写入临时文件，
+成功后再原子替换；中途页面持续失败时会保留上一份完整 CSV，不会留下或选中
+半成品索引。
+
 ### 步骤 2：抓取单个帖子
 
 此步骤读取步骤 1 中创建的 CSV 文件，然后抓取每个帖子的内容，并将其保存为 JSON 文件。这包含了除附件文件之外的所有文本和元数据，可用于纯文本分析。这些文件保存在 `output/$BOARD_ID/jsons/` 目录中。
@@ -70,6 +75,10 @@ python -m scraper.step_2_thread [--board_id BOARD_ID] [--mode MODE]
 
 此步骤会对抓到的页面做额外校验：如果页面缺少 `threadid`、标题、楼层或正文卡片，或者页面中的 `threadid` 与目标 URL 不一致，会自动进行局部重试，并在必要时重建 session。
 
+主题页只使用这一层统一重试，不再叠加整篇主题的外层重复重试。最终失败的
+主题会记录在 `output/$BOARD_ID/thread_failures.json`，下次运行时由于 JSON
+仍然缺失，会自动再次尝试。
+
 在`update`模式下，此步骤只会获取此前没有JSON文件的新帖子，以及那些在步骤 1 中回复数量增加、最后回复时间更新，或者已有 JSON 中 URL 与最新 CSV 不一致的帖子。
 
 ### 步骤 3：下载附件（可跳过）
@@ -81,6 +90,11 @@ python -m scraper.step_3_download_attachments [--board_id BOARD_ID] [--mode MODE
 ```
 
 在`update`模式下，此步骤会跳过所有已经存在的附件。
+
+普通附件会自动尝试 4 次，并自动把旧的 `attach*.bdwm.net` 地址映射到当前
+`bbs.pku.edu.cn` 地址。单个附件失败不会中止批次；最终失败记录保存在
+`output/$BOARD_ID/attachment_failures.json`，下次 `update` 会只重新请求
+尚不存在的文件。
 
 对于从正文中分离出来的base64内嵌图片，这一步也会负责把它们保存为独立附件文件，并清理 JSON 中残留的base64内容。
 
@@ -95,6 +109,60 @@ python -m scraper.step_4_render [--board_id BOARD_ID]
 这一步不支持`update`模式，强制渲染所有帖子的HTML。
 
 此步骤完成后，在浏览器中打开 `output/$BOARD_ID/html/index.html` 即可查看所有归档。
+
+每个普通版面归档还会维护 `output/$BOARD_ID/manifest.json`，稳定记录版面
+名称、版面 ID、源 URL、当前 CSV 和各阶段状态。后续步骤优先使用该文件，
+不再依赖拆分 CSV 文件名来推断版面名称。CSV、JSON、manifest、附件及生成的
+HTML 均采用原子写入，降低进程中断造成文件损坏的风险。
+
+## 抓取精华区
+
+精华区爬虫与上面的版面主题帖爬虫完全独立。它不使用 `BOARD_ID`，入口是
+精华区 URL 中的 `path` 参数。例如：
+
+```text
+https://bbs.pku.edu.cn/v2/collection.php?path=groups/EXAMPLE_GROUP/MANYATTA
+```
+
+这里的 `groups/EXAMPLE_GROUP/MANYATTA` 仅用于演示路径结构，并非已验证的真实精华区路径。
+使用时请从目标精华区 URL 复制实际的 `path` 参数；不能通过版面 ID 推断精华区路径。
+
+一次完成递归抓取、附件下载和 HTML 渲染：
+
+```bash
+python -m scraper.collection all --path groups/EXAMPLE_GROUP/MANYATTA --mode overwrite
+```
+
+也可以独立运行三个阶段：
+
+```bash
+# 递归抓取所有子文件夹和贴文
+python -m scraper.collection crawl --path groups/EXAMPLE_GROUP/MANYATTA --mode update
+
+# 下载附件（可跳过）
+python -m scraper.collection attachments --path groups/EXAMPLE_GROUP/MANYATTA --mode update
+
+# 生成可离线浏览的树形 HTML
+python -m scraper.collection render --path groups/EXAMPLE_GROUP/MANYATTA
+```
+
+结果默认保存在 `output/collections/groups_EXAMPLE_GROUP_MANYATTA/`：
+
+- `manifest.json`：完整目录树、父子关系、空目录和抓取错误；
+- `entries/`：每篇精华帖的正文、元数据和附件信息；
+- `attachments/`：下载后的附件；
+- `html/index.html`：离线浏览入口。
+
+`update` 模式仍会重新读取目录树以发现新增、删除或移动的条目；列表时间没有
+变化的已有贴文会复用本地 JSON。若列表时间发生变化，则重新抓取贴文。
+
+目录页和贴文页遇到临时网络错误时会自动尝试 3 次，附件会尝试 4 次。DNS、
+超时、HTTP 408/429 和服务器 5xx 错误会重试；其他 4xx 错误直接记录。单个
+条目最终失败不会中止整个任务，附件失败详情会保存在
+`attachment_failures.json`，供下次 `update` 定向补抓。
+
+可以通过 `--output_dir` 修改精华区归档的根输出目录，通过 `--delay` 调整两次
+请求之间的间隔秒数。
 
 ## 维修与清理
 

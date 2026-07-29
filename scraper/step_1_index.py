@@ -10,7 +10,14 @@ from urllib.parse import urljoin
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import config
-from scraper.utils import get_soup, get_board_path
+from scraper.utils import (
+    FetchRetryError,
+    atomic_write_csv,
+    fetch_soup_with_retry,
+    get_board_path,
+    load_board_manifest,
+    update_board_manifest,
+)
 
 
 def normalize_date(date_str):
@@ -96,9 +103,11 @@ def main():
     initial_url = urljoin(
         config.BASE_URL, f"thread.php?bid={args.board_id}&mode=topic&page=1"
     )
-    soup = get_soup(initial_url)
-    if not soup:
+    try:
+        soup, _ = fetch_soup_with_retry(initial_url, timeout=180)
+    except FetchRetryError as exc:
         print(f"Failed to fetch initial page for board {args.board_id}. Exiting.")
+        print(exc)
         return 1
 
     board_name = get_board_name(soup)
@@ -121,11 +130,16 @@ def main():
     last_update_time = None
     if args.mode == "update":
         try:
-            csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
-            if csv_files:
-                existing_csv_file = os.path.join(
-                    board_path, sorted(csv_files, reverse=True)[0]
-                )
+            manifest_csv = load_board_manifest(board_path).get("latest_csv")
+            if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
+                existing_csv_file = os.path.join(board_path, manifest_csv)
+            else:
+                csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
+                if csv_files:
+                    existing_csv_file = os.path.join(
+                        board_path, sorted(csv_files, reverse=True)[0]
+                    )
+            if existing_csv_file:
                 with open(existing_csv_file, "r", encoding="utf-8") as f:
                     last_update_str = next(csv.DictReader(f))["last_reply_date"]
                 print(f"Update mode: Last update date found is {last_update_str}")
@@ -156,107 +170,106 @@ def main():
         "url",
     ]
     newly_crawled_threads = {}
-
-    with open(new_csv_filepath, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-
-        page_num = 1
-        stop_crawling = False
-        while True:
-            index_url = urljoin(
-                config.BASE_URL,
-                f"thread.php?bid={args.board_id}&mode=topic&page={page_num}",
+    page_num = 1
+    stop_crawling = False
+    crawl_complete = False
+    while True:
+        index_url = urljoin(
+            config.BASE_URL,
+            f"thread.php?bid={args.board_id}&mode=topic&page={page_num}",
+        )
+        print(f"Crawling index page: {index_url}")
+        try:
+            page_soup = (
+                soup
+                if page_num == 1
+                else fetch_soup_with_retry(index_url, timeout=180)[0]
             )
-            print(f"Crawling index page: {index_url}")
+        except FetchRetryError as exc:
+            print(f"Index page {page_num} failed after retries: {exc}")
+            print("Previous complete CSV is preserved; no new CSV was written.")
+            update_board_manifest(
+                board_path,
+                args.board_id,
+                board_name=board_name,
+                source_url=initial_url,
+                stage="index",
+                status="failed",
+                details={"failed_page": page_num, "error": str(exc)},
+            )
+            return 1
 
-            # Re-use soup for first page
-            page_soup = soup if page_num == 1 else get_soup(index_url)
+        if page_soup.find("div", class_="error-page"):
+            print(f"BBS returned an error page for index page {page_num}.")
+            print("Previous complete CSV is preserved; no new CSV was written.")
+            return 1
 
-            if not page_soup or page_soup.find("div", class_="error-page"):
-                print("Could not fetch page or error page found.")
-                break
+        list_items = page_soup.select("div.list-item-topic")
+        if not list_items:
+            crawl_complete = True
+            break
 
-            list_items = page_soup.select("div.list-item-topic")
-            if not list_items:
-                print("No more list items found.")
-                break
-
-            page_threads_found = 0
-            for item in list_items:
-                try:
-                    authors = item.select("div.author")
-                    if not authors:
-                        continue
-
-                    last_reply_div = authors[1] if len(authors) > 1 else authors[0]
-
-                    # Normalize dates
-                    raw_post_date = authors[0].select_one(".time").text.strip()
-                    post_date = normalize_date(raw_post_date)
-                    raw_last_reply_date = last_reply_div.select_one(
-                        ".time"
-                    ).text.strip()
-                    last_reply_date = normalize_date(raw_last_reply_date)
-
-                    if args.mode == "update" and last_update_time:
-                        current_reply_dt = datetime.strptime(
-                            last_reply_date, "%Y-%m-%d"
-                        )
-                        if (
-                            current_reply_dt.date() < last_update_time.date()
-                        ):  # Changed from <= to <
-                            stop_crawling = True
-                            break
-
-                    title_link = item.find("a", class_="link", href=True)
-                    id_div = item.select_one("div.id.l")
-                    if not id_div or not id_div.text.strip().isdigit():
-                        continue
-                    thread_id = id_div.text.strip()
-
-                    thread_info = {
-                        "id": thread_id,
-                        "url": urljoin(config.BASE_URL, title_link["href"]),
-                        "title": item.select_one("div.title").text.strip(),
-                        "author": authors[0].select_one(".name").text.strip(),
-                        "post_date": post_date,
-                        "replies": (
-                            item.select_one("div.reply-num").text.strip()
-                            if item.select_one("div.reply-num")
-                            else "0"
-                        ),
-                        "last_reply_author": last_reply_div.select_one(
-                            ".name"
-                        ).text.strip(),
-                        "last_reply_date": last_reply_date,
-                    }
-
-                    if thread_id not in newly_crawled_threads:
-                        writer.writerow(thread_info)
-                        newly_crawled_threads[thread_id] = thread_info
-                        page_threads_found += 1
-
-                except Exception as e:
-                    print(f"Error parsing a thread item on page {page_num}: {e}")
+        page_threads_found = 0
+        for item in list_items:
+            try:
+                authors = item.select("div.author")
+                if not authors:
                     continue
+                last_reply_div = authors[1] if len(authors) > 1 else authors[0]
+                post_date = normalize_date(
+                    authors[0].select_one(".time").text.strip()
+                )
+                last_reply_date = normalize_date(
+                    last_reply_div.select_one(".time").text.strip()
+                )
+                if args.mode == "update" and last_update_time:
+                    current_reply_dt = datetime.strptime(last_reply_date, "%Y-%m-%d")
+                    if current_reply_dt.date() < last_update_time.date():
+                        stop_crawling = True
+                        break
+                title_link = item.find("a", class_="link", href=True)
+                id_div = item.select_one("div.id.l")
+                if not title_link or not id_div or not id_div.text.strip().isdigit():
+                    continue
+                thread_id = id_div.text.strip()
+                thread_info = {
+                    "id": thread_id,
+                    "url": urljoin(config.BASE_URL, title_link["href"]),
+                    "title": item.select_one("div.title").text.strip(),
+                    "author": authors[0].select_one(".name").text.strip(),
+                    "post_date": post_date,
+                    "replies": (
+                        item.select_one("div.reply-num").text.strip()
+                        if item.select_one("div.reply-num")
+                        else "0"
+                    ),
+                    "last_reply_author": last_reply_div.select_one(".name").text.strip(),
+                    "last_reply_date": last_reply_date,
+                }
+                if thread_id not in newly_crawled_threads:
+                    newly_crawled_threads[thread_id] = thread_info
+                    page_threads_found += 1
+            except Exception as exc:
+                print(f"Error parsing a thread item on page {page_num}: {exc}")
 
-            print(
-                f"Found and wrote {page_threads_found} new threads from page {page_num}."
-            )
-            if stop_crawling:
-                print("Reached last update date. Stopping crawl.")
-                break
+        print(f"Found {page_threads_found} new threads on page {page_num}.")
+        if stop_crawling:
+            print("Reached last update date. Stopping crawl.")
+            crawl_complete = True
+            break
+        next_page_div = page_soup.select_one(
+            'div.paging-button:-soup-contains("下一页")'
+        )
+        if not (next_page_div and next_page_div.find("a")):
+            print("Last page reached.")
+            crawl_complete = True
+            break
+        page_num += 1
+        time.sleep(1)
 
-            next_page_div = page_soup.select_one(
-                'div.paging-button:-soup-contains("下一页")'
-            )
-            if not (next_page_div and next_page_div.find("a")):
-                print("Last page reached.")
-                break
-
-            page_num += 1
-            time.sleep(1)
+    if not crawl_complete:
+        print("Index crawl did not reach a safe completion point; output preserved.")
+        return 1
 
     # In update mode, merge old data
     if args.mode == "update" and existing_csv_file:
@@ -273,12 +286,20 @@ def main():
             reverse=True,
         )
 
-        with open(new_csv_filepath, "w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(all_threads)
+    else:
+        all_threads = list(newly_crawled_threads.values())
 
-        os.remove(existing_csv_file)
+    atomic_write_csv(new_csv_filepath, fieldnames, all_threads)
+    update_board_manifest(
+        board_path,
+        args.board_id,
+        board_name=board_name,
+        source_url=urljoin(config.BASE_URL, f"thread.php?bid={args.board_id}"),
+        latest_csv=new_csv_filepath,
+        stage="index",
+        status="complete",
+        details={"pages": page_num, "threads": len(all_threads), "mode": args.mode},
+    )
 
     print(f"\nStep 1 finished successfully. Final CSV saved to: {new_csv_filepath}\n")
 

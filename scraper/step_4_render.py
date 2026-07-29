@@ -14,7 +14,13 @@ from jinja2 import Environment, FileSystemLoader
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import config
-from scraper.utils import get_board_path, sanitize_filename
+from scraper.utils import (
+    atomic_write_text,
+    get_board_path,
+    load_board_manifest,
+    sanitize_filename,
+    update_board_manifest,
+)
 
 
 def _decode_link(match):
@@ -68,8 +74,7 @@ def render_thread_to_html(thread_data, board_path, board_name):
 
     logging.info(f"Rendering thread HTML to {html_filepath}")
     rendered_html = template.render(thread=thread_data, config=config, board_name=board_name)
-    with open(html_filepath, 'w', encoding='utf-8') as f:
-        f.write(rendered_html)
+    atomic_write_text(html_filepath, rendered_html)
     return html_filename
 
 
@@ -112,8 +117,7 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
             board_name=board_name,
             year=year
         )
-        with open(year_index_filepath, 'w', encoding='utf-8') as f:
-            f.write(rendered_html)
+        atomic_write_text(year_index_filepath, rendered_html)
 
     # Render the main index file linking to the year files
     main_template = env.get_template('index_main.html')
@@ -126,8 +130,7 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
         board_url=board_url,
         update_date=update_date
     )
-    with open(main_index_filepath, 'w', encoding='utf-8') as f:
-        f.write(rendered_main_html)
+    atomic_write_text(main_index_filepath, rendered_main_html)
 
 
 def main():
@@ -147,38 +150,44 @@ def main():
         print(f"JSON directory not found at {json_dir}. Please run Step 2 first.")
         return 1
 
-    # We need the CSV to generate the index.html with all metadata
+    manifest = load_board_manifest(board_path)
+    # We need the CSV to generate the index.html with all metadata.
     csv_filepath = None
     try:
-        csv_files = [f for f in os.listdir(board_path) if f.endswith('.csv')]
-        if not csv_files:
-            print(f"Error: No CSV file found in {board_path} to build the index. Please run Step 1 first.")
-            return 1
-        csv_filepath = os.path.join(board_path, sorted(csv_files, reverse=True)[0])
+        manifest_csv = manifest.get('latest_csv')
+        if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
+            csv_filepath = os.path.join(board_path, manifest_csv)
+        else:
+            csv_files = [f for f in os.listdir(board_path) if f.endswith('.csv')]
+            if not csv_files:
+                print(f"Error: No CSV file found in {board_path} to build the index. Please run Step 1 first.")
+                return 1
+            csv_filepath = os.path.join(board_path, sorted(csv_files, reverse=True)[0])
     except Exception as e:
         print(f"Error finding latest CSV file: {e}")
         return 1
 
-    # Extract board name from CSV filename for the HTML title
-    try:
-        filename_parts = os.path.basename(csv_filepath).split('_')
-        board_name = filename_parts[1]
-    except IndexError:
-        board_name = "unknown"
-        return 1
+    board_name = manifest.get('board_name')
+    if not board_name:
+        try:
+            board_name = os.path.basename(csv_filepath).split('_')[1]
+        except IndexError:
+            board_name = "unknown"
 
     with open(csv_filepath, 'r', encoding='utf-8') as f:
         full_thread_list = list(csv.DictReader(f))
 
     print(f"Found {len(full_thread_list)} threads in the CSV index.")
 
+    rendered_threads = []
     with alive_bar(len(full_thread_list)) as bar:
         for i, thread_meta in enumerate(full_thread_list):
             logging.info(f"\n--- Rendering thread {i + 1}/{len(full_thread_list)}: {thread_meta['title']} ---")
             json_filepath = os.path.join(json_dir, f"{thread_meta['id']}.json")
 
             if not os.path.exists(json_filepath):
-                logging.warrning(f"Warning: JSON file not found for thread {thread_meta['id']}. Skipping.")
+                logging.warning(f"Warning: JSON file not found for thread {thread_meta['id']}. Skipping.")
+                bar()
                 continue
 
             with open(json_filepath, 'r', encoding='utf-8') as f:
@@ -188,10 +197,25 @@ def main():
 
             # Add the generated html_filename to the dict so the index can use it
             thread_meta['html_filename'] = html_filename
+            rendered_threads.append(thread_meta)
             bar()
 
     board_url = urljoin(config.BASE_URL, f"thread.php?bid={args.board_id}")
-    render_indices(full_thread_list, board_path, board_name, board_url)
+    render_indices(rendered_threads, board_path, board_name, board_url)
+    update_board_manifest(
+        board_path,
+        args.board_id,
+        board_name=board_name,
+        source_url=board_url,
+        latest_csv=csv_filepath,
+        stage='render',
+        status='complete',
+        details={
+            'indexed_threads': len(full_thread_list),
+            'rendered_threads': len(rendered_threads),
+            'missing_json': len(full_thread_list) - len(rendered_threads),
+        },
+    )
 
     print("\nStep 4 finished!")
 

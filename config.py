@@ -17,10 +17,13 @@ BBS_LOGIN_URL = "https://bbs.pku.edu.cn/v2/login.php"
 BBS_LOGIN_API_URL = "https://bbs.pku.edu.cn/v2/ajax/login.php"
 BBS_COOKIE_FILE = ".bbs_cookies"
 
+# Shared fetch tuning
+PAGE_RETRY_DELAYS = (0, 2, 8)
+ATTACHMENT_RETRY_DELAYS = (0, 2, 8, 20)
+
 # Thread page fetch tuning
 THREAD_PAGE_TIMEOUT = 180
-THREAD_PAGE_RETRIES = 4
-THREAD_PAGE_RETRY_DELAYS = (0, 5, 15, 30)
+THREAD_PAGE_RETRY_DELAYS = PAGE_RETRY_DELAYS
 
 # Output directory structure
 OUTPUT_DIR = "output"

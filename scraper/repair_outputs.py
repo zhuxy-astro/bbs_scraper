@@ -13,7 +13,11 @@ import config
 from scraper.step_2_thread import crawl_thread, extract_inline_images
 from scraper.step_3_download_attachments import download_attachments
 from scraper.step_4_render import render_indices, render_thread_to_html
-from scraper.utils import get_board_path
+from scraper.utils import (
+    atomic_write_json,
+    get_board_path,
+    load_board_manifest,
+)
 
 
 def iter_board_ids(selected_ids=None):
@@ -28,19 +32,25 @@ def iter_board_ids(selected_ids=None):
 
 
 def load_latest_csv(board_path):
-    csv_files = sorted([f for f in os.listdir(board_path) if f.endswith(".csv")], reverse=True)
-    if not csv_files:
-        return None, None, None
-
-    csv_filename = csv_files[0]
+    manifest = load_board_manifest(board_path)
+    csv_filename = manifest.get("latest_csv")
+    if not csv_filename or not os.path.exists(os.path.join(board_path, csv_filename)):
+        csv_files = sorted(
+            [f for f in os.listdir(board_path) if f.endswith(".csv")], reverse=True
+        )
+        if not csv_files:
+            return None, None, None
+        csv_filename = csv_files[0]
     csv_path = os.path.join(board_path, csv_filename)
     with open(csv_path, "r", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
 
-    try:
-        board_name = os.path.basename(csv_filename).split("_")[1]
-    except IndexError:
-        board_name = "unknown"
+    board_name = manifest.get("board_name")
+    if not board_name:
+        try:
+            board_name = os.path.basename(csv_filename).split("_")[1]
+        except IndexError:
+            board_name = "unknown"
 
     return csv_path, board_name, rows
 
@@ -128,8 +138,7 @@ def normalize_thread_inline_images(thread_data, board_path, write=False):
 
 
 def save_thread_json(thread_data, json_path):
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(thread_data, f, ensure_ascii=False, indent=4)
+    atomic_write_json(json_path, thread_data, indent=4)
 
 
 def rebuild_board_html(board_id, board_name, board_rows, board_path):

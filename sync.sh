@@ -1,5 +1,13 @@
 #!/bin/bash
 
+# 手动运行：
+#   ~/bbs_scraper/sync.sh 1090
+#
+# crontab 示例（每天 03:00 运行，覆盖当天以前的日志，并合并 stderr）：
+#   0 3 * * * /path/to/bbs_scraper/sync.sh 1090 > /path/to/bbs_scraper/output/sync_1090.log 2>&1
+#
+# 如果项目不在 ~/bbs_scraper，请同时修改下面的 LOCAL_PATH 和 crontab 路径。
+
 LOCAL_PATH="$HOME/bbs_scraper"
 BOARD_ID="$1"
 MODE="update"

@@ -16,13 +16,19 @@ from bs4 import BeautifulSoup, Tag
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import config
-from scraper.utils import get_soup, get_board_path, reset_session
+from scraper.utils import (
+    FetchRetryError,
+    atomic_write_json,
+    fetch_soup_with_retry,
+    get_board_path,
+    load_board_manifest,
+    update_board_manifest,
+)
 
 
 THREAD_PAGE_TIMEOUT = getattr(config, "THREAD_PAGE_TIMEOUT", 180)
-THREAD_PAGE_RETRIES = getattr(config, "THREAD_PAGE_RETRIES", 4)
 THREAD_PAGE_RETRY_DELAYS = tuple(
-    getattr(config, "THREAD_PAGE_RETRY_DELAYS", (0, 5, 15, 30))
+    getattr(config, "THREAD_PAGE_RETRY_DELAYS", (0, 2, 8))
 )
 
 
@@ -67,30 +73,20 @@ def is_thread_page_complete(soup, expected_page_thread_id):
 
 
 def fetch_thread_soup(page_url, expected_page_thread_id):
-    """Fetches a thread page with local retries and session reset on suspicious results."""
-    last_reason = "unknown"
-
-    for attempt in range(THREAD_PAGE_RETRIES):
-        delay = THREAD_PAGE_RETRY_DELAYS[min(attempt, len(THREAD_PAGE_RETRY_DELAYS) - 1)]
-        if delay:
-            time.sleep(delay)
-
-        if attempt > 0:
-            logging.warning(
-                f"Retrying thread page fetch ({attempt + 1}/{THREAD_PAGE_RETRIES}) for {page_url}."
-            )
-
-        soup = get_soup(page_url, timeout=THREAD_PAGE_TIMEOUT)
-        is_complete, reason = is_thread_page_complete(soup, expected_page_thread_id)
-        if is_complete:
-            return soup
-
-        last_reason = reason or "page validation failed"
-        logging.warning(f"Suspicious thread page for {page_url}: {last_reason}")
-        reset_session(clear_login=True)
-
-    logging.error(f"Failed to fetch a valid thread page for {page_url}: {last_reason}")
-    return None
+    """Fetches a thread page through the shared retry and validation layer."""
+    try:
+        soup, _ = fetch_soup_with_retry(
+            page_url,
+            timeout=THREAD_PAGE_TIMEOUT,
+            delays=THREAD_PAGE_RETRY_DELAYS,
+            validator=lambda candidate: is_thread_page_complete(
+                candidate, expected_page_thread_id
+            ),
+        )
+        return soup
+    except FetchRetryError as exc:
+        logging.error("Failed to fetch a valid thread page: %s", exc)
+        return None
 
 
 def extract_inline_images(content_element, post_index):
@@ -299,8 +295,8 @@ def crawl_thread(thread_url, thread_id):
         logging.info(f"Crawling thread page {page_num}/{total_pages}: {next_page_url}")
         page_soup = fetch_thread_soup(next_page_url, expected_page_thread_id)
         if not page_soup:
-            logging.warning(f"Warning: Failed to fetch page {page_num}. Skipping.")
-            continue
+            logging.error(f"Failed to fetch page {page_num}; rejecting partial thread.")
+            return None
 
         for post_element in page_soup.select("div.post-card"):
             post_content = parse_post(
@@ -322,9 +318,31 @@ def save_thread_to_json(thread_data, board_path):
     os.makedirs(json_dir, exist_ok=True)
     json_filepath = os.path.join(json_dir, f"{thread_data['id']}.json")
     logging.info(f"Saving thread to {json_filepath}")
-    with open(json_filepath, "w", encoding="utf-8") as f:
-        json.dump(thread_data, f, ensure_ascii=False, indent=4)
+    atomic_write_json(json_filepath, thread_data, indent=4)
     return json_filepath
+
+
+def is_existing_thread_current(thread_meta, existing_json):
+    """Returns whether index metadata proves an existing thread JSON is current."""
+    if existing_json.get("url") != thread_meta.get("url"):
+        return False
+
+    replies_in_csv = int(thread_meta["replies"])
+    replies_in_json = max(0, len(existing_json.get("posts", [])) - 1)
+    if replies_in_csv > replies_in_json:
+        return False
+
+    last_reply_date_csv = datetime.strptime(
+        thread_meta["last_reply_date"], "%Y-%m-%d"
+    )
+    post_dates = []
+    for post in existing_json.get("posts", []):
+        value = post.get("post_time")
+        if value and value != "N/A":
+            post_dates.append(datetime.strptime(value, "%Y-%m-%d %H:%M:%S"))
+    if not post_dates:
+        return False
+    return last_reply_date_csv.date() <= max(post_dates).date()
 
 
 def main():
@@ -361,13 +379,19 @@ def main():
 
     if not csv_filepath:
         try:
-            csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
-            if not csv_files:
-                print(
-                    f"Error: No CSV file found in {board_path}. Please run Step 1 first."
+            manifest_csv = load_board_manifest(board_path).get("latest_csv")
+            if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
+                csv_filepath = os.path.join(board_path, manifest_csv)
+            else:
+                csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
+                if not csv_files:
+                    print(
+                        f"Error: No CSV file found in {board_path}. Please run Step 1 first."
+                    )
+                    return 1
+                csv_filepath = os.path.join(
+                    board_path, sorted(csv_files, reverse=True)[0]
                 )
-                return 1
-            csv_filepath = os.path.join(board_path, sorted(csv_files, reverse=True)[0])
             print(f"Found latest CSV: {csv_filepath}")
         except Exception as e:
             print(f"Error finding latest CSV file: {e}")
@@ -395,33 +419,7 @@ def main():
                 with open(json_filepath, "r", encoding="utf-8") as f:
                     existing_json = json.load(f)
 
-                if existing_json.get("url") != thread_meta.get("url"):
-                    logging.warning(
-                        f"Existing JSON URL mismatch for thread {thread_meta['id']}. Re-crawling."
-                    )
-                    threads_to_process.append(thread_meta)
-                    continue
-
-                replies_in_csv = int(thread_meta["replies"])
-                replies_in_json = len(existing_json.get("posts", [])) - 1
-
-                last_reply_date_csv = datetime.strptime(
-                    thread_meta["last_reply_date"], "%Y-%m-%d"
-                )
-
-                latest_date_in_json = datetime.min
-                for post in existing_json.get("posts", []):
-                    if post.get("post_time") and post["post_time"] != "N/A":
-                        post_time = datetime.strptime(
-                            post["post_time"], "%Y-%m-%d %H:%M:%S"
-                        )
-                        if post_time > latest_date_in_json:
-                            latest_date_in_json = post_time
-
-                if (
-                    replies_in_csv <= replies_in_json
-                    and last_reply_date_csv.date() >= latest_date_in_json.date()
-                ):
+                if is_existing_thread_current(thread_meta, existing_json):
                     skipped_count += 1
                     continue
             except (json.JSONDecodeError, KeyError, ValueError, IndexError) as e:
@@ -433,45 +431,51 @@ def main():
 
     total_in_csv = len(all_threads)
     total_to_crawl = len(threads_to_process)
-    max_retries = 3
-
-    for attempt in range(max_retries):
-        if not threads_to_process:
-            break
-
-        print(
-            f"\n--- Running crawl attempt {attempt + 1}/{max_retries} for {len(threads_to_process)} threads ---"
-        )
-
-        currently_failed_threads = []
-
-        with alive_bar(len(all_threads)) as bar:
-            for i, thread_meta in enumerate(threads_to_process):
-                logging.info(
-                    f"\n--- Processing thread {i + 1}/{len(threads_to_process)}: {thread_meta['title']} ---"
-                )
-
-                thread_data = crawl_thread(thread_meta["url"], thread_meta["id"])
-
-                if not thread_data or not thread_data["posts"]:
-                    logging.error(f"Failed to crawl thread {thread_meta['id']}.")
-                    currently_failed_threads.append(thread_meta)
-                else:
-                    save_thread_to_json(thread_data, board_path)
-
-                bar()
-
-        threads_to_process = currently_failed_threads
-
-        if threads_to_process:
-            print(
-                f"\n--- {len(threads_to_process)} threads failed. Retrying in 5 seconds... ---"
+    final_failed_threads = []
+    with alive_bar(len(threads_to_process)) as bar:
+        for i, thread_meta in enumerate(threads_to_process):
+            logging.info(
+                f"\n--- Processing thread {i + 1}/{len(threads_to_process)}: {thread_meta['title']} ---"
             )
-            time.sleep(5)
+            thread_data = crawl_thread(thread_meta["url"], thread_meta["id"])
+            if not thread_data or not thread_data["posts"]:
+                logging.error(f"Failed to crawl thread {thread_meta['id']}.")
+                final_failed_threads.append(
+                    {
+                        **thread_meta,
+                        "error": "page fetch or validation failed after shared retries",
+                    }
+                )
+            else:
+                save_thread_to_json(thread_data, board_path)
+            bar()
 
-    final_failed_threads = threads_to_process
+    failure_path = os.path.join(board_path, "thread_failures.json")
+    if final_failed_threads:
+        atomic_write_json(
+            failure_path,
+            {
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+                "failures": final_failed_threads,
+            },
+        )
+    elif os.path.exists(failure_path):
+        os.remove(failure_path)
     success_count = total_to_crawl - len(final_failed_threads)
     final_failed_ids = [meta["id"] for meta in final_failed_threads]
+    update_board_manifest(
+        board_path,
+        args.board_id,
+        stage="threads",
+        status="failed" if final_failed_threads else "complete",
+        details={
+            "total": total_in_csv,
+            "skipped": skipped_count,
+            "attempted": total_to_crawl,
+            "succeeded": success_count,
+            "failed": len(final_failed_threads),
+        },
+    )
 
     print("\n" + "=" * 25)
     print("--- Crawl Summary ---")
@@ -484,6 +488,7 @@ def main():
         print(f"Failed thread IDs: {', '.join(final_failed_ids)}")
     print("=" * 25)
     print("\nStep 2 finished.\n")
+    return 1 if final_failed_threads else 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ folder.title }} - {{ manifest.title }}</title>
+  <style>
+    :root { color-scheme: light; --blue:#1769aa; --line:#e3e8ed; --muted:#6f7780; --paper:#fff; --bg:#eef2f5; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:#20252a; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; }
+    main { max-width:980px; margin:24px auto; background:var(--paper); box-shadow:0 2px 12px #22334418; }
+    nav { padding:14px 20px; color:var(--muted); border-bottom:1px solid var(--line); font-size:14px; }
+    nav a { color:var(--blue); text-decoration:none; }
+    header { padding:24px 20px 18px; border-bottom:1px solid var(--line); }
+    h1 { margin:0 0 8px; font-size:26px; font-weight:500; }
+    .meta { color:var(--muted); font-size:13px; }
+    .list-head,.entry { display:grid; grid-template-columns:58px minmax(0,1fr) 130px 180px; gap:12px; align-items:center; padding:10px 16px; }
+    .list-head { color:var(--muted); background:#f7f9fb; font-size:12px; }
+    .entry { color:inherit; border-top:1px solid var(--line); text-decoration:none; }
+    .entry:hover { background:#f4f8fb; }
+    .icon { color:var(--blue); font-size:20px; text-align:center; }
+    .title { overflow-wrap:anywhere; }
+    .author,.time,.position { color:var(--muted); font-size:13px; }
+    .empty,.error { padding:48px 20px; color:var(--muted); text-align:center; }
+    .error { color:#a33; }
+    @media (max-width:700px) {
+      main { margin:0; min-height:100vh; }
+      .list-head { display:none; }
+      .entry { grid-template-columns:36px minmax(0,1fr); }
+      .entry .author,.entry .time { grid-column:2; }
+      .position { display:none; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <nav>
+    {% for crumb in breadcrumbs %}
+      {% if not loop.last %}<a href="../folders/{{ crumb.id }}.html">{{ crumb.title }}</a> / {% else %}{{ crumb.title }}{% endif %}
+    {% endfor %}
+  </nav>
+  <header>
+    <h1>{{ folder.title }}</h1>
+    <div class="meta">
+      {% if folder.author %}整理：{{ folder.author }} · {% endif %}
+      {% if folder.time %}{{ folder.time }} · {% endif %}
+      <a href="{{ folder.url }}" target="_blank" rel="noopener">BBS 原目录</a>
+    </div>
+  </header>
+  {% if folder.error %}
+    <div class="error">抓取失败：{{ folder.error }}</div>
+  {% elif not children %}
+    <div class="empty">这个文件夹是空的。</div>
+  {% else %}
+    <div class="list-head"><span>序号</span><span>名称</span><span>整理人</span><span>时间</span></div>
+    {% for child in children %}
+      <a class="entry" href="../{{ 'folders' if child.type == 'directory' else 'posts' }}/{{ child.id }}.html">
+        <span class="position">{{ child.position }}</span>
+        <span class="title"><span class="icon">{{ '📁' if child.type == 'directory' else '📄' }}</span> {{ child.title }}</span>
+        <span class="author">{{ child.author }}</span>
+        <span class="time">{{ child.time }}</span>
+      </a>
+    {% endfor %}
+  {% endif %}
+</main>
+</body>
+</html>
