@@ -35,7 +35,12 @@ ATTACHMENT_RETRY_DELAYS = tuple(
     getattr(config, "ATTACHMENT_RETRY_DELAYS", (0, 2, 8, 20))
 )
 LEGACY_ATTACHMENT_HOSTS = {
+    "bdwm.net",
+    "www.bdwm.net",
+    "pkubbs.net",
+    "www.pkubbs.net",
     "attach.bdwm.net",
+    "attach1.bdwm.net",
     "attach2.bdwm.net",
     "attach3.bdwm.net",
     "attach4.bdwm.net",
@@ -355,11 +360,17 @@ def normalize_attachment_url(url):
     """Maps retired bdwm.net attachment hosts to bbs.pku.edu.cn."""
     from urllib.parse import urlparse
 
+    # Some archived HTML wraps long URLs across physical lines. Whitespace is
+    # never significant in these attachment URLs and otherwise becomes %0A.
+    url = re.sub(r"\s+", "", url or "")
     parsed = urlparse(url)
-    if parsed.netloc.lower() not in LEGACY_ATTACHMENT_HOSTS:
+    legacy_host = parsed.netloc.lower()
+    if legacy_host not in LEGACY_ATTACHMENT_HOSTS and legacy_host != "bbs":
         return url
     current = urlparse(config.BASE_URL)
     path = parsed.path if parsed.path.startswith("/attach/") else f"/attach{parsed.path}"
+    if legacy_host == "bbs":
+        path = parsed.path
     return parsed._replace(scheme="https", netloc=current.netloc, path=path).geturl()
 
 def get_board_path(board_id):

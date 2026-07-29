@@ -231,8 +231,40 @@ def _write_json(path, data):
     atomic_write_json(path, data)
 
 
-def crawl_collection(root_path, output_dir=None, mode="update", delay=0.5):
+def _reuse_previous_subtree(previous_nodes, nodes, root_id, parent_id, listed_meta):
+    """Copy a complete previous subtree, returning the number of reused nodes."""
+    subtree_ids = []
+    pending = [root_id]
+    seen = set()
+    while pending:
+        current_id = pending.pop()
+        if current_id in seen:
+            continue
+        previous_node = previous_nodes.get(current_id)
+        if previous_node is None:
+            return 0
+        seen.add(current_id)
+        subtree_ids.append(current_id)
+        if previous_node.get("type") == "directory":
+            pending.extend(previous_node.get("children", []))
+
+    for current_id in subtree_ids:
+        nodes[current_id] = copy.deepcopy(previous_nodes[current_id])
+
+    root = nodes[root_id]
+    root["parent_id"] = parent_id
+    for key in ("path", "url", "title", "author", "time", "position"):
+        if key in listed_meta:
+            root[key] = listed_meta[key]
+    return len(subtree_ids)
+
+
+def crawl_collection(
+    root_path, output_dir=None, mode="update", delay=0.5, fast=False
+):
     root_path = normalize_collection_path(root_path)
+    if fast and mode != "update":
+        raise ValueError("Fast collection crawl is only available in update mode.")
     collection_path = get_collection_path(root_path, output_dir)
     entries_dir = os.path.join(collection_path, "entries")
     os.makedirs(entries_dir, exist_ok=True)
@@ -307,6 +339,29 @@ def crawl_collection(root_path, output_dir=None, mode="update", delay=0.5):
         for child in reversed(children):
             child["parent_id"] = current_id
             if child["type"] == "directory":
+                previous_child = previous_nodes.get(child["id"], {})
+                if (
+                    fast
+                    and current_path == root_path
+                    and bool(child.get("time"))
+                    and not previous_child.get("error")
+                    and previous_child.get("time") == child.get("time")
+                ):
+                    reused = _reuse_previous_subtree(
+                        previous_nodes,
+                        nodes,
+                        child["id"],
+                        current_id,
+                        child,
+                    )
+                    if reused:
+                        logging.info(
+                            "Fast update: reused %s nodes below unchanged "
+                            "first-level directory %s",
+                            reused,
+                            child["path"],
+                        )
+                        continue
                 stack.append((child["path"], current_id, child))
                 continue
 
@@ -363,6 +418,7 @@ def crawl_collection(root_path, output_dir=None, mode="update", delay=0.5):
         "title": nodes[node_id(root_path)]["title"],
         "source_url": f"{COLLECTION_URL}?path={root_path}",
         "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "update_strategy": "first_level_fast" if fast else "full_recursive",
         "nodes": nodes,
     }
     _write_json(manifest_path, manifest)
@@ -626,7 +682,17 @@ def main():
         default=config.RUN_MODE,
     )
     parser.add_argument("--delay", type=float, default=0.5)
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help=(
+            "In update mode, trust first-level directory timestamps and reuse "
+            "unchanged subtrees without recursively checking them."
+        ),
+    )
     args = parser.parse_args()
+    if args.fast and args.mode != "update":
+        parser.error("--fast can only be used with --mode update")
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
@@ -634,7 +700,7 @@ def main():
     exit_code = 0
     if args.command in {"crawl", "all"}:
         manifest, target = crawl_collection(
-            args.path, args.output_dir, args.mode, args.delay
+            args.path, args.output_dir, args.mode, args.delay, args.fast
         )
         print(f"Crawled {len(manifest['nodes'])} collection nodes into {target}")
         crawl_failures = sum(

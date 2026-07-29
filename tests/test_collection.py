@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from scraper.collection import (
+    _reuse_previous_subtree,
     node_id,
     normalize_collection_path,
     parse_article_page,
@@ -132,6 +133,61 @@ class CollectionParserTests(unittest.TestCase):
                 "http://attach3.bdwm.net/attach/boards/MANYATTA/M.1.A/07.jpg"
             ),
             "https://bbs.pku.edu.cn/attach/boards/MANYATTA/M.1.A/07.jpg",
+        )
+        self.assertEqual(
+            normalize_attachment_url(
+                "http://pkubbs.net/attach/boards/MANYATTA/M.1.A/a.jpg"
+            ),
+            "https://bbs.pku.edu.cn/attach/boards/MANYATTA/M.1.A/a.jpg",
+        )
+        self.assertEqual(
+            normalize_attachment_url(
+                "http://attach1.bdwm.net/attach/path/long\n  name.jpg"
+            ),
+            "https://bbs.pku.edu.cn/attach/path/longname.jpg",
+        )
+        self.assertEqual(
+            normalize_attachment_url("http://bbs/cgi-bin/showattach?token"),
+            "https://bbs.pku.edu.cn/cgi-bin/showattach?token",
+        )
+
+    def test_reuse_previous_subtree_requires_and_copies_complete_tree(self):
+        previous = {
+            "folder": {
+                "id": "folder",
+                "type": "directory",
+                "title": "旧标题",
+                "time": "2020-01-01",
+                "parent_id": "old-root",
+                "children": ["article"],
+            },
+            "article": {
+                "id": "article",
+                "type": "article",
+                "title": "文章",
+                "parent_id": "folder",
+            },
+        }
+        nodes = {}
+        reused = _reuse_previous_subtree(
+            previous,
+            nodes,
+            "folder",
+            "new-root",
+            {"title": "当前标题", "time": "2020-01-01"},
+        )
+        self.assertEqual(reused, 2)
+        self.assertEqual(nodes["folder"]["parent_id"], "new-root")
+        self.assertEqual(nodes["folder"]["title"], "当前标题")
+        nodes["article"]["title"] = "已修改副本"
+        self.assertEqual(previous["article"]["title"], "文章")
+
+        incomplete = {"folder": previous["folder"]}
+        self.assertEqual(
+            _reuse_previous_subtree(
+                incomplete, {}, "folder", "new-root", {"time": "2020-01-01"}
+            ),
+            0,
         )
 
     def test_render_preserves_empty_folder(self):
