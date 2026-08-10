@@ -476,6 +476,7 @@ def download_collection_attachments(root_path, output_dir=None, mode="update"):
                 attachment["filename"] = filename
                 attachment["local_filename"] = filename
                 if mode == "update" and os.path.exists(filepath):
+                    os.chmod(filepath, 0o644)
                     attachment["saved"] = True
                     attachment.pop("data", None)
                     attachment.pop("error", None)
@@ -494,7 +495,7 @@ def download_collection_attachments(root_path, output_dir=None, mode="update"):
                             timeout=180,
                         )
                         payload = response.content
-                    atomic_write_bytes(filepath, payload)
+                    atomic_write_bytes(filepath, payload, mode=0o644)
                     attachment["saved"] = True
                     attachment["attempts"] = (
                         attempts if attachment.get("type") != "base64" else 1
@@ -651,7 +652,7 @@ def render_collection(root_path, output_dir=None):
                 breadcrumbs=crumbs,
             )
             filename = os.path.join(posts_dir, f"{node['id']}.html")
-        atomic_write_text(filename, rendered)
+        atomic_write_text(filename, rendered, mode=0o644)
 
     root_target = f"folders/{manifest['root_id']}.html"
     escaped_title = html.escape(manifest["title"])
@@ -661,6 +662,7 @@ def render_collection(root_path, output_dir=None):
         f'<meta http-equiv="refresh" content="0; url={root_target}">'
         f"<title>{escaped_title}</title>"
         f'<a href="{root_target}">打开精华区归档</a></html>',
+        mode=0o644,
     )
     return os.path.join(html_dir, "index.html")
 

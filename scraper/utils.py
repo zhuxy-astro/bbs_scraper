@@ -258,13 +258,15 @@ def get_soup(url, timeout=30, delays=PAGE_RETRY_DELAYS):
         return None
 
 
-def atomic_write_bytes(path, payload):
+def atomic_write_bytes(path, payload, mode=None):
     """Atomically replaces a file with bytes written in the same directory."""
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix=".tmp-", dir=directory)
     try:
         with os.fdopen(fd, "wb") as file:
+            if mode is not None:
+                os.fchmod(file.fileno(), mode)
             file.write(payload)
             file.flush()
             os.fsync(file.fileno())
@@ -277,8 +279,8 @@ def atomic_write_bytes(path, payload):
         raise
 
 
-def atomic_write_text(path, text, encoding="utf-8"):
-    atomic_write_bytes(path, text.encode(encoding))
+def atomic_write_text(path, text, encoding="utf-8", mode=None):
+    atomic_write_bytes(path, text.encode(encoding), mode=mode)
 
 
 def atomic_write_json(path, data, indent=2):

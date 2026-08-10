@@ -44,6 +44,7 @@ def download_attachments(thread_data, board_path, run_mode, failure_sink=None):
 
         if run_mode == 'update' and os.path.exists(filepath):
             logging.info(f"Attachment {filename} already exists. Skipping download in update mode.")
+            os.chmod(filepath, 0o644)
             attachment['saved'] = True
             attachment.pop('error', None)
             if attachment.get('type') == 'base64' and attachment.pop('data', None):
@@ -63,12 +64,12 @@ def download_attachments(thread_data, board_path, run_mode, failure_sink=None):
                     timeout=60,
                     delays=ATTACHMENT_RETRY_DELAYS,
                 )
-                atomic_write_bytes(filepath, response.content)
+                atomic_write_bytes(filepath, response.content, mode=0o644)
             elif attachment['type'] == 'base64':
                 logging.info(f"Saving base64 attachment to {filepath}")
                 header, encoded = attachment['data'].split(',', 1)
                 data = base64.b64decode(encoded)
-                atomic_write_bytes(filepath, data)
+                atomic_write_bytes(filepath, data, mode=0o644)
                 attempts = 1
                 attachment.pop('data', None)
                 attachment['type'] = 'inline_file'

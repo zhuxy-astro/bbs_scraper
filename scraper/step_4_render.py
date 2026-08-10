@@ -74,7 +74,7 @@ def render_thread_to_html(thread_data, board_path, board_name):
 
     logging.info(f"Rendering thread HTML to {html_filepath}")
     rendered_html = template.render(thread=thread_data, config=config, board_name=board_name)
-    atomic_write_text(html_filepath, rendered_html)
+    atomic_write_text(html_filepath, rendered_html, mode=0o644)
     return html_filename
 
 
@@ -117,7 +117,7 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
             board_name=board_name,
             year=year
         )
-        atomic_write_text(year_index_filepath, rendered_html)
+        atomic_write_text(year_index_filepath, rendered_html, mode=0o644)
 
     # Render the main index file linking to the year files
     main_template = env.get_template('index_main.html')
@@ -130,7 +130,7 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
         board_url=board_url,
         update_date=update_date
     )
-    atomic_write_text(main_index_filepath, rendered_main_html)
+    atomic_write_text(main_index_filepath, rendered_main_html, mode=0o644)
 
 
 def main():
