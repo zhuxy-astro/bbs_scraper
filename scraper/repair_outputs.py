@@ -33,7 +33,9 @@ def iter_board_ids(selected_ids=None):
 
 
 def load_latest_csv(board_path):
-    archive = Archive(board_path)
+    if not Archive.available(board_path):
+        return None, "unknown", []
+    archive = Archive(board_path, readonly=True)
     manifest = archive.get("meta", "manifest", {})
     return str(archive.db_path), manifest.get("board_name", "unknown"), archive.get("meta", "index", [])
 

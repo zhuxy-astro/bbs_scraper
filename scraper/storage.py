@@ -15,6 +15,9 @@ class Archive:
             return
         if readonly:
             raise FileNotFoundError(self.db_path)
+        directory = self.db_path.parent
+        if (directory / 'manifest.json').exists() or any(directory.glob('*.csv')) or any((directory / 'jsons').glob('*.json')) or any((directory / 'entries').glob('*.json')):
+            raise RuntimeError(f"Legacy archive at {directory}. Run python -m scraper.migrate first.")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,key))')
