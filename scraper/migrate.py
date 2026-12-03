@@ -23,8 +23,11 @@ def migrate_directory(directory):
         legacy.append(str(path))
         return value
     manifest = {}
-    if (directory / 'manifest.json').exists():
-        manifest = add_file(directory / 'manifest.json', 'meta', 'manifest')
+    manifest_path = directory / 'manifest.json'
+    if not manifest_path.exists():
+        manifest_path = directory / 'source_manifest.json'
+    if manifest_path.exists():
+        manifest = add_file(manifest_path, 'meta', 'manifest')
     is_collection = 'root_path' in manifest or (directory / 'entries').is_dir()
     if is_collection and not manifest.get('nodes'):
         raise ValueError('Collection manifest has no directory tree; preserve legacy files and repair manifest before migration')

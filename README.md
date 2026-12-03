@@ -52,7 +52,14 @@ BBS_KEEPALIVE=1
 python -m scraper.migrate --output-dir output > output/sqlite-migration-report.jsonl
 ```
 
-迁移报告列出结果及已导入的旧文件。验收数据、浏览和增量更新后，可以按报告删除旧 CSV、主题 JSON、精华区 entries JSON 和 manifest/failures JSON。旧 HTML 子目录可在新导出验收后清理，保留新的 `html/index.html` 和全部附件。迁移时暂停抓取定时任务，损坏或冲突数据应先处理再重试。
+迁移报告列出结果及已导入的旧文件。验收数据、浏览和增量更新后，先检查清理计划，再执行清理。清理器逐项核对数据库与旧文件，保留当前数据库、单文件 HTML、附件和抓取成功时间。每日重复索引的 CSV 及数据库历史副本可一并清理，当前完整索引继续保存在数据库。
+
+```bash
+python -m scraper.cleanup --output-dir output --purge-index-history
+python -m scraper.cleanup --output-dir output --purge-index-history --apply
+```
+
+清理针对已迁移的 CSV、主题/精华文章 JSON、manifest/failures JSON 和旧分页 HTML。迁移及清理时暂停抓取定时任务，损坏或内容冲突须先核对处理。
 
 日常浏览直接启动服务，默认只监听本机。在终端停止进程即可关闭服务。
 
@@ -63,6 +70,18 @@ python -m scraper.browser --port 8093
 打开 `http://127.0.0.1:8093/` 选择归档。各归档沿用 `/<版面ID>/html/index.html`、年份、旧帖子 URL 及 `collections/<目录名>/html/` 路径。可自行配置长期运行的服务和反向代理。
 
 分享时导出单文件 HTML。`html/index.html` 内含该归档的全部目录和文字，通过片段地址在原有页面间导航。附件保持外置，分享时将 `html/` 和同级 `attachments/` 一起打包，读者解压后双击首页。运行时无需数据库、网络或服务。离线导出依赖浏览器启用 JavaScript。
+
+## 建立分享包
+
+分享包可由指定普通版面的 SQLite 一致快照、附件和单文件 HTML 生成。以下命令建立1090 版面的固定分享快照，目标目录应为尚未存在的新目录。
+
+```bash
+python -m scraper.share --output-dir output --destination ~/bbs-share --boards 1090
+```
+
+每个版面包含 `archive.sqlite3`、`attachments/`、`html/index.html`，包根目录附 README。数据库通过 SQLite Backup API 复制，HTML 从该快照重新导出。同一文件系统上的附件使用普通硬链接节省空间，跨文件系统时复制文件；Copyparty 看到的是普通目录和普通文件，可直接动态打包下载。源附件后续通过原子替换更新，已导出的固定分享快照保持原内容。
+
+分享包使用命令指定的版面范围。此前固定研究包的 CSV、主题 JSON 和 JSONL 导出改为 SQLite，新的 README 解释字段、读取方法和旧包迁移。新版同时增加离线 HTML。现成下载包已经完成迁移，读者可直接下载并使用。
 
 ## 使用方法
 
