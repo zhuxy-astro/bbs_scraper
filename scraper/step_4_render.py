@@ -87,7 +87,7 @@ def render_thread_to_html(thread_data, board_path, board_name, pages=None):
     return html_filename
 
 
-def render_indices(all_threads_metadata, board_path, board_name, board_url, pages=None):
+def render_indices(all_threads_metadata, board_path, board_name, board_url, pages=None, update_date="未知"):
     """Renders the main index and per-year index HTML files for a board."""
     if not all_threads_metadata:
         print("No thread metadata to render indices.")
@@ -134,7 +134,6 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url, page
     # Render the main index file linking to the year files
     main_template = env.get_template('index_main.html')
     main_index_filepath = os.path.join(html_dir, 'index.html')
-    update_date = datetime.now().strftime('%Y-%m-%d')
     print(f"Rendering main index HTML to {main_index_filepath}")
     rendered_main_html = main_template.render(
         board_name=board_name,
@@ -153,6 +152,21 @@ def build_board_pages(board_path, requested=None):
     archive = Archive(board_path, readonly=True)
     manifest = archive.get("meta", "manifest", {})
     rows = archive.get("meta", "index", [])
+    crawl_time = manifest.get("last_successful_crawl_at")
+    if not crawl_time:
+        threads_stage = manifest.get("stages", {}).get("threads", {})
+        if threads_stage.get("status") == "complete":
+            crawl_time = threads_stage.get("updated_at")
+    if not crawl_time:
+        legacy_name = manifest.get("latest_csv", "")
+        if not legacy_name:
+            with archive.connect() as db:
+                legacy_row = db.execute("SELECT key FROM records WHERE kind='legacy_indexes' ORDER BY key DESC LIMIT 1").fetchone()
+            legacy_name = legacy_row[0] if legacy_row else ""
+        timestamp = re.search(r"_(\d{8})\d{6}\.csv$", legacy_name)
+        if timestamp:
+            crawl_time = datetime.strptime(timestamp.group(1), "%Y%m%d").date().isoformat()
+    update_date = crawl_time[:10] if crawl_time else "未知"
     pages = {}
     rendered = []
     with archive.connect() as db:
@@ -184,7 +198,7 @@ def build_board_pages(board_path, requested=None):
             render_thread_to_html(archive.get("threads", thread_id), str(board_path),
                                   manifest.get("board_name", "unknown"), pages)
     render_indices(rendered, str(board_path), manifest.get("board_name", "unknown"),
-                   manifest.get("source_url", ""), pages)
+                   manifest.get("source_url", ""), pages, update_date=update_date)
     if "index.html" not in pages:
         pages["index.html"] = "<!doctype html><meta charset=utf-8><p>暂无已归档帖子</p>"
     return pages

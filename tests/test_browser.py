@@ -9,6 +9,23 @@ from scraper.browser import write_single_html
 
 
 class OfflineBrowserTests(unittest.TestCase):
+    def test_last_updated_tracks_successful_crawl_not_export(self):
+        from scraper.storage import Archive
+        from scraper.step_4_render import build_board_pages
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Archive(directory)
+            archive.put('meta', 'manifest', {'updated_at': '2026-12-03T16:00:00', 'stages': {
+                'threads': {'status': 'complete', 'updated_at': '2026-10-22T23:50:04'},
+                'render': {'status': 'complete', 'updated_at': '2026-12-03T16:00:00'}
+            }})
+            archive.put('meta', 'index', [{'id': '42', 'post_date': '2020-01-01', 'last_reply_date': '2020-01-01'}])
+            archive.put('threads', '42', {'id': '42', 'title': '主题', 'posts': [
+                {'post_time': '2020-01-01 12:00:00', 'content': '正文'}
+            ]})
+            page = build_board_pages(directory, 'index.html')['index.html']
+            self.assertIn('Last updated: 2026-10-22', page)
+            self.assertNotIn('2026-12-03', page)
+
     def test_unlisted_archived_thread_remains_accessible(self):
         from scraper.storage import Archive
         from scraper.step_4_render import build_board_pages

@@ -360,6 +360,8 @@ def update_board_manifest(
             if details:
                 stage_data.update(details)
             stages[stage] = stage_data
+            if stage == "threads" and stage_data["status"] == "complete":
+                manifest["last_successful_crawl_at"] = manifest["updated_at"]
         return manifest
     return Archive(board_path).update("meta", "manifest", change)
 
