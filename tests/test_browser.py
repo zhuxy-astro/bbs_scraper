@@ -15,6 +15,7 @@ class OfflineBrowserTests(unittest.TestCase):
             'years/2020.html': '<html><body><a href="../posts/1.html" target="_blank">thread</a></body></html>',
             'posts/1.html': '''<html><head><title>INITIAL PAYLOAD</title></head><body>
                 <p>INITIAL PAYLOAD &lt;/script&gt; 中文</p>
+                <a href="http://[broken">旧链接</a>
                 <a href="../years/2020.html">返回</a>
                 <img src="../../attachments/1/image%23one.jpg">
                 <a href="../../attachments/1/document%20one.pdf">附件</a>

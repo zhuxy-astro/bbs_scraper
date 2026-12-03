@@ -23,7 +23,11 @@ def write_single_html(archive_path, pages):
                 value = element.get(attr)
                 if not value or value.startswith(('#', 'data:', 'javascript:')):
                     continue
-                url = urlsplit(value)
+                try:
+                    url = urlsplit(value)
+                except ValueError:
+                    # Retain malformed source links without blocking the archive.
+                    continue
                 if url.scheme or url.netloc:
                     continue
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(url.path)))
