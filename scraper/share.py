@@ -41,7 +41,7 @@ def build_share(output_dir, destination, boards=('1090',)):
             target.mkdir()
             Archive(source, readonly=True).snapshot(target / 'archive.sqlite3')
             if (source / 'attachments').exists():
-                shutil.copytree(source / 'attachments', target / 'attachments', copy_function=_link_or_copy)
+                shutil.copytree(source / 'attachments', target / 'attachments', copy_function=_link_or_copy, ignore=shutil.ignore_patterns('.DS_Store', '._*'))
             else:
                 (target / 'attachments').mkdir()
             snapshot = Archive(target, readonly=True)

@@ -21,9 +21,13 @@ class ShareTests(unittest.TestCase):
             attachment = source / 'attachments/42/中文.pdf'
             attachment.parent.mkdir(parents=True)
             attachment.write_bytes(b'example')
+            (attachment.parent / '.DS_Store').write_bytes(b'mac metadata')
+            (attachment.parent / '._中文.pdf').write_bytes(b'mac metadata')
             destination = build_share(source.parent, root / 'share', ['1090'])
             self.assertEqual({p.name for p in (destination / '1090').iterdir()}, {'archive.sqlite3', 'attachments', 'html'})
             copied = destination / '1090/attachments/42/中文.pdf'
+            self.assertFalse((copied.parent / '.DS_Store').exists())
+            self.assertFalse((copied.parent / '._中文.pdf').exists())
             self.assertFalse(copied.is_symlink())
             self.assertEqual(copied.stat().st_ino, attachment.stat().st_ino)
             self.assertEqual(copied.read_bytes(), b'example')
