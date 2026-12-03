@@ -9,6 +9,19 @@ from scraper.browser import write_single_html
 
 
 class OfflineBrowserTests(unittest.TestCase):
+    def test_unlisted_archived_thread_remains_accessible(self):
+        from scraper.storage import Archive
+        from scraper.step_4_render import build_board_pages
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Archive(directory)
+            archive.put('threads', '42', {'id': '42', 'title': '保留的主题', 'posts': [
+                {'post_time': '2020-01-01 12:00:00', 'content': '正文', 'author': 'user'}
+            ]})
+            pages = build_board_pages(directory, 'posts/42_oldtitle.html')
+            self.assertIn('posts/42_2020-01-01_保留的主题.html', pages)
+            self.assertIn('index.html', pages)
+            self.assertIn('正文', pages['posts/42_2020-01-01_保留的主题.html'])
+
     def test_export_preserves_text_navigation_and_attachment_paths(self):
         pages = {
             'index.html': '<html><body><a href="years/2020.html">2020</a></body></html>',

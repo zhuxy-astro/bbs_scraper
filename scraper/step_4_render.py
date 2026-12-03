@@ -177,9 +177,15 @@ def build_board_pages(board_path, requested=None):
             thread = archive.get("threads", str(row["id"]))
             render_thread_to_html(thread, str(board_path), manifest.get("board_name", "unknown"), pages)
         rendered.append(row)
+    listed_ids = {str(row["id"]) for row in rows}
+    requested_id = requested.split("/")[-1].split("_")[0] if requested and requested.startswith("posts/") else None
+    for thread_id in summaries.keys() - listed_ids:
+        if requested is None or requested_id == thread_id:
+            render_thread_to_html(archive.get("threads", thread_id), str(board_path),
+                                  manifest.get("board_name", "unknown"), pages)
     render_indices(rendered, str(board_path), manifest.get("board_name", "unknown"),
                    manifest.get("source_url", ""), pages)
-    if not pages:
+    if "index.html" not in pages:
         pages["index.html"] = "<!doctype html><meta charset=utf-8><p>暂无已归档帖子</p>"
     return pages
 
