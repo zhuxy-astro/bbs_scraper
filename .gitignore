@@ -18,3 +18,7 @@ venv/
 **/.DS_Store
 **/tags
 **/._*
+
+# Local deployment and synchronization configuration
+deploy/
+rsync.sh
