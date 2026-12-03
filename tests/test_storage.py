@@ -21,6 +21,9 @@ class StorageTests(unittest.TestCase):
                     writer = csv.DictWriter(file, fieldnames=['id', 'title'])
                     writer.writeheader()
                     writer.writerow({'id': '42', 'title': title})
+            with self.assertRaisesRegex(RuntimeError, "migrate"):
+                Archive(directory)
+            self.assertFalse(Archive.available(directory))
             result = migrate_directory(directory)
             self.assertEqual(result['status'], 'verified')
             archive = Archive(directory)
