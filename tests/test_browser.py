@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from bs4 import BeautifulSoup
 
@@ -9,6 +10,20 @@ from scraper.browser import write_single_html
 
 
 class OfflineBrowserTests(unittest.TestCase):
+    def test_failed_stream_export_preserves_previous_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'html/index.html'
+            destination.parent.mkdir()
+            destination.write_text('previous archive')
+            def fail(_):
+                yield '{'
+                raise OSError('write interrupted')
+            with patch.object(json.JSONEncoder, 'iterencode', side_effect=fail):
+                with self.assertRaisesRegex(OSError, 'interrupted'):
+                    write_single_html(directory, {'index.html': '<p>正文</p>'})
+            self.assertEqual(destination.read_text(), 'previous archive')
+            self.assertEqual(list(destination.parent.glob('*.tmp')), [])
+
     def test_last_updated_tracks_successful_crawl_not_export(self):
         from scraper.storage import Archive
         from scraper.step_4_render import build_board_pages

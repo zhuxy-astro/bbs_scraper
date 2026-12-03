@@ -3,6 +3,8 @@ import argparse
 import html
 import json
 import mimetypes
+import os
+import tempfile
 import posixpath
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,7 +12,6 @@ from urllib.parse import unquote, urlsplit, quote
 
 from bs4 import BeautifulSoup
 
-from scraper.utils import atomic_write_text
 
 
 def write_single_html(archive_path, pages):
@@ -58,7 +59,6 @@ def write_single_html(archive_path, pages):
         target = refresh.get('content', '').split('url=')[-1].strip()
         if target in converted:
             initial = target
-    payload = json.dumps(converted, ensure_ascii=False).replace('<', '\\u003c')
     document = '''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <title> BBS 归档 </title><style>html,body{margin:0;height:100%;overflow:hidden}iframe{width:100%;height:100%;border:0;display:block}</style>
 <iframe id="reader" title="归档内容"></iframe><script>
@@ -70,10 +70,24 @@ function openArchivePage(page, anchor){remember();fragment=anchor||''; if(locati
 function show(){remember();let page;try{page=decodeURIComponent(location.hash.slice(1));}catch(e){} current=pages[page]?page:INITIAL;reader.srcdoc=pages[current];}
 reader.addEventListener('load',()=>{document.title=reader.contentDocument.title||'BBS 归档';if(fragment){reader.contentDocument.getElementById(fragment)?.scrollIntoView();fragment='';}else reader.contentWindow.scrollTo(0,positions[current]||0);});
 window.addEventListener('hashchange',show);show();
-</script></html>'''.replace('INITIAL', json.dumps(initial)).replace('PAYLOAD', payload)
+</script></html>'''.replace('INITIAL', json.dumps(initial))
     destination = Path(archive_path) / 'html' / 'index.html'
     destination.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(str(destination), document, mode=0o644)
+    prefix, suffix = document.split('PAYLOAD', 1)
+    descriptor, temporary = tempfile.mkstemp(prefix='.index-', suffix='.tmp', dir=destination.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            stream.write(prefix)
+            for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(converted):
+                stream.write(chunk.replace('<', '\\u003c'))
+            stream.write(suffix)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), 0o644)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     return str(destination)
 
 
