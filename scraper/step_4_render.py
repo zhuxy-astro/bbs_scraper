@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from datetime import datetime
+from functools import lru_cache
 from urllib.parse import urljoin, unquote
 
 from jinja2 import Environment, FileSystemLoader
@@ -23,6 +24,11 @@ from scraper.utils import (
 )
 
 
+@lru_cache(maxsize=4)
+def _template_environment(templates_dir):
+    return Environment(loader=FileSystemLoader(templates_dir))
+
+
 def _decode_link(match):
     """Decodes a 'jump-to.php' URL from a regex match."""
     url = match.group(1)
@@ -35,7 +41,7 @@ def render_thread_to_html(thread_data, board_path, board_name, pages=None):
         return None
 
     templates_dir = getattr(config, 'TEMPLATES_DIR', 'templates')
-    env = Environment(loader=FileSystemLoader(templates_dir))
+    env = _template_environment(templates_dir)
     template = env.get_template('thread.html')
 
     # Process attachments to add local path and image flag
@@ -88,7 +94,7 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url, page
         return
 
     templates_dir = getattr(config, 'TEMPLATES_DIR', 'templates')
-    env = Environment(loader=FileSystemLoader(templates_dir))
+    env = _template_environment(templates_dir)
     html_dir = os.path.join(board_path, config.HTML_DIR_NAME)
     years_dir = os.path.join(html_dir, 'years')
     os.makedirs(years_dir, exist_ok=True)
