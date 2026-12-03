@@ -22,6 +22,7 @@ from jinja2 import Environment, FileSystemLoader
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import config
+from scraper.storage import Archive
 from scraper.step_2_thread import extract_inline_images
 from scraper.utils import (
     ATTACHMENT_RETRY_DELAYS,
@@ -266,17 +267,8 @@ def crawl_collection(
     if fast and mode != "update":
         raise ValueError("Fast collection crawl is only available in update mode.")
     collection_path = get_collection_path(root_path, output_dir)
-    entries_dir = os.path.join(collection_path, "entries")
-    os.makedirs(entries_dir, exist_ok=True)
-
-    previous = {}
-    manifest_path = os.path.join(collection_path, "manifest.json")
-    if mode == "update" and os.path.exists(manifest_path):
-        try:
-            with open(manifest_path, encoding="utf-8") as file:
-                previous = json.load(file)
-        except (OSError, json.JSONDecodeError):
-            previous = {}
+    store = _collection_store(collection_path)
+    previous = store.get("meta", "manifest", {}) if mode == "update" else {}
     previous_nodes = previous.get("nodes", {})
 
     nodes = {}
@@ -365,21 +357,12 @@ def crawl_collection(
                 stack.append((child["path"], current_id, child))
                 continue
 
-            article_path = os.path.join(entries_dir, f"{child['id']}.json")
             article = None
             listing_changed = (
                 previous_nodes.get(child["id"], {}).get("time") != child.get("time")
             )
-            if (
-                mode == "update"
-                and not listing_changed
-                and os.path.exists(article_path)
-            ):
-                try:
-                    with open(article_path, encoding="utf-8") as file:
-                        article = json.load(file)
-                except (OSError, json.JSONDecodeError):
-                    article = None
+            if mode == "update" and not listing_changed:
+                article = store.get("articles", child["id"])
                 if article and article.get("parser_version") != COLLECTION_FORMAT_VERSION:
                     article = None
             if article is None:
@@ -389,7 +372,7 @@ def crawl_collection(
                     article = parse_article_page(
                         response.text, child["path"], response.url
                     )
-                    _write_json(article_path, article)
+                    store.put("articles", child["id"], article)
                 except Exception as exc:
                     logging.exception("Failed collection article %s", child["path"])
                     child["error"] = str(exc)
@@ -421,7 +404,7 @@ def crawl_collection(
         "update_strategy": "first_level_fast" if fast else "full_recursive",
         "nodes": nodes,
     }
-    _write_json(manifest_path, manifest)
+    store.put("meta", "manifest", manifest)
     return manifest, collection_path
 
 
@@ -439,9 +422,12 @@ def _unique_filepath(directory, filename, used):
 
 def download_collection_attachments(root_path, output_dir=None, mode="update"):
     collection_path = get_collection_path(root_path, output_dir)
-    manifest_path = os.path.join(collection_path, "manifest.json")
-    with open(manifest_path, encoding="utf-8") as file:
-        manifest = json.load(file)
+    if not Archive.available(collection_path):
+        raise RuntimeError("Collection database missing. Run migrate or crawl first.")
+    store = _collection_store(collection_path)
+    manifest = store.get("meta", "manifest")
+    if manifest is None:
+        raise ValueError("Collection has no manifest. Run crawl first.")
 
     article_nodes = [
         node for node in manifest["nodes"].values() if node["type"] == "article"
@@ -451,14 +437,10 @@ def download_collection_attachments(root_path, output_dir=None, mode="update"):
     failed = []
     with alive_bar(len(article_nodes)) as bar:
         for node in article_nodes:
-            json_path = os.path.join(
-                collection_path, "entries", f"{node['id']}.json"
-            )
-            if not os.path.exists(json_path):
+            article = store.get("articles", node["id"])
+            if article is None:
                 bar()
                 continue
-            with open(json_path, encoding="utf-8") as file:
-                article = json.load(file)
             attachment_dir = os.path.join(
                 collection_path, config.ATTACHMENT_DIR_NAME, node["id"]
             )
@@ -527,26 +509,19 @@ def download_collection_attachments(root_path, output_dir=None, mode="update"):
                         }
                     )
             if modified:
-                _write_json(json_path, article)
+                store.put("articles", node["id"], article)
             bar()
-    failure_path = os.path.join(collection_path, "attachment_failures.json")
-    if failed:
-        _write_json(
-            failure_path,
-            {
-                "updated_at": datetime.now().isoformat(timespec="seconds"),
-                "failures": failed,
-            },
-        )
-    elif os.path.exists(failure_path):
-        os.remove(failure_path)
+    store.put("meta", "attachment_failures", {
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "failures": failed,
+    })
     print(
         "Attachments: "
         f"{downloaded_count} downloaded, {skipped_count} already present, "
         f"{len(failed)} failed."
     )
     if failed:
-        print(f"Failure details: {failure_path}")
+        print(f"Failure details are stored in {store.db_path}")
     return len(failed)
 
 
@@ -606,65 +581,59 @@ def _prepare_article_html(article, collection_path):
     return article
 
 
-def render_collection(root_path, output_dir=None):
-    collection_path = get_collection_path(root_path, output_dir)
-    with open(os.path.join(collection_path, "manifest.json"), encoding="utf-8") as file:
-        manifest = json.load(file)
-    nodes = manifest["nodes"]
+def _collection_store(collection_path):
+    if not Archive.available(collection_path) and os.path.exists(
+        os.path.join(collection_path, "manifest.json")
+    ):
+        raise RuntimeError("Legacy collection found. Run python -m scraper.migrate first.")
+    return Archive(collection_path)
 
+
+def build_collection_pages(root_path, output_dir=None, page=None):
+    collection_path = get_collection_path(root_path, output_dir)
+    if not Archive.available(collection_path):
+        raise RuntimeError("Collection database missing. Run migrate or crawl first.")
+    store = Archive(collection_path, readonly=True)
+    manifest = store.get("meta", "manifest")
+    if manifest is None:
+        raise ValueError("Collection has no manifest. Run crawl first.")
+    nodes = manifest["nodes"]
     env = Environment(loader=FileSystemLoader(config.TEMPLATES_DIR), autoescape=True)
     folder_template = env.get_template("collection_folder.html")
     article_template = env.get_template("collection_article.html")
-    html_dir = os.path.join(collection_path, config.HTML_DIR_NAME)
-    folders_dir = os.path.join(html_dir, "folders")
-    posts_dir = os.path.join(html_dir, "posts")
-    os.makedirs(folders_dir, exist_ok=True)
-    os.makedirs(posts_dir, exist_ok=True)
-
+    pages = {}
+    root_target = f"folders/{manifest['root_id']}.html"
     for node in nodes.values():
+        filename = f"{'folders' if node['type'] == 'directory' else 'posts'}/{node['id']}.html"
+        if page is not None and filename != page and not (page == "index.html" and filename == root_target):
+            continue
         crumbs = _breadcrumbs(node, nodes)
         if node["type"] == "directory":
-            children = [
-                nodes[child_id]
-                for child_id in node.get("children", [])
-                if child_id in nodes
-            ]
+            children = [nodes[key] for key in node.get("children", []) if key in nodes]
             rendered = folder_template.render(
-                manifest=manifest,
-                folder=node,
-                children=children,
-                breadcrumbs=crumbs,
-                is_root=node["id"] == manifest["root_id"],
+                manifest=manifest, folder=node, children=children,
+                breadcrumbs=crumbs, is_root=node["id"] == manifest["root_id"],
             )
-            filename = os.path.join(folders_dir, f"{node['id']}.html")
         else:
-            json_path = os.path.join(
-                collection_path, "entries", f"{node['id']}.json"
-            )
-            if not os.path.exists(json_path):
+            article = store.get("articles", node["id"])
+            if article is None:
                 continue
-            with open(json_path, encoding="utf-8") as file:
-                article = _prepare_article_html(json.load(file), collection_path)
             rendered = article_template.render(
-                manifest=manifest,
-                node=node,
-                article=article,
-                breadcrumbs=crumbs,
+                manifest=manifest, node=node,
+                article=_prepare_article_html(article, collection_path), breadcrumbs=crumbs,
             )
-            filename = os.path.join(posts_dir, f"{node['id']}.html")
-        atomic_write_text(filename, rendered, mode=0o644)
+        pages[filename] = rendered
+    # Render the actual root folder as the index too, avoiding redirect-only pages
+    # in the single-file reader.
+    if root_target in pages:
+        pages["index.html"] = pages[root_target].replace('href="../', 'href="').replace('src="../', 'src="')
+    return collection_path, pages
 
-    root_target = f"folders/{manifest['root_id']}.html"
-    escaped_title = html.escape(manifest["title"])
-    atomic_write_text(
-        os.path.join(html_dir, "index.html"),
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-        f'<meta http-equiv="refresh" content="0; url={root_target}">'
-        f"<title>{escaped_title}</title>"
-        f'<a href="{root_target}">打开精华区归档</a></html>',
-        mode=0o644,
-    )
-    return os.path.join(html_dir, "index.html")
+
+def render_collection(root_path, output_dir=None):
+    from scraper.browser import write_single_html
+    collection_path, pages = build_collection_pages(root_path, output_dir)
+    return write_single_html(collection_path, pages)
 
 
 def main():

@@ -1,3 +1,4 @@
+from scraper.storage import Archive
 # scraper/step_3_download_attachments.py
 import argparse
 from alive_progress import alive_bar
@@ -116,45 +117,23 @@ def main():
     print("--- Running Step 3: Download Attachments ---")
 
     board_path = get_board_path(args.board_id)
-    json_dir = os.path.join(board_path, config.JSON_DIR_NAME)
-
-    if not os.path.isdir(json_dir):
-        print(f"JSON directory not found at {json_dir}. Please run Step 2 first.")
-        return 1
-
-    json_files = [f for f in os.listdir(json_dir) if f.endswith('.json')]
-
+    archive = Archive(board_path)
+    json_files = archive.items("threads")
     failures = []
     changed_threads = 0
     with alive_bar(len(json_files)) as bar:
-        for i, json_filename in enumerate(json_files):
-            logging.info(f"\n--- Processing file {i + 1}/{len(json_files)}: {json_filename} ---")
-            json_filepath = os.path.join(json_dir, json_filename)
-
-            with open(json_filepath, 'r', encoding='utf-8') as f:
-                thread_data = json.load(f)
-
+        for thread_id, thread_data in json_files:
             modified = download_attachments(
                 thread_data, board_path, args.mode, failure_sink=failures
             )
             if modified:
-                atomic_write_json(json_filepath, thread_data, indent=4)
+                archive.put("threads", thread_id, thread_data)
                 changed_threads += 1
 
             bar()
 
-    failure_path = os.path.join(board_path, 'attachment_failures.json')
-    if failures:
-        from datetime import datetime
-        atomic_write_json(
-            failure_path,
-            {
-                'updated_at': datetime.now().isoformat(timespec='seconds'),
-                'failures': failures,
-            },
-        )
-    elif os.path.exists(failure_path):
-        os.remove(failure_path)
+    failure_path = str(archive.db_path)
+    archive.put("meta", "attachment_failures", {"failures": failures})
 
     update_board_manifest(
         board_path,

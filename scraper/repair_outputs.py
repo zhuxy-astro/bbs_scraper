@@ -1,3 +1,4 @@
+from scraper.storage import Archive
 import argparse
 import copy
 import csv
@@ -32,27 +33,9 @@ def iter_board_ids(selected_ids=None):
 
 
 def load_latest_csv(board_path):
-    manifest = load_board_manifest(board_path)
-    csv_filename = manifest.get("latest_csv")
-    if not csv_filename or not os.path.exists(os.path.join(board_path, csv_filename)):
-        csv_files = sorted(
-            [f for f in os.listdir(board_path) if f.endswith(".csv")], reverse=True
-        )
-        if not csv_files:
-            return None, None, None
-        csv_filename = csv_files[0]
-    csv_path = os.path.join(board_path, csv_filename)
-    with open(csv_path, "r", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-
-    board_name = manifest.get("board_name")
-    if not board_name:
-        try:
-            board_name = os.path.basename(csv_filename).split("_")[1]
-        except IndexError:
-            board_name = "unknown"
-
-    return csv_path, board_name, rows
+    archive = Archive(board_path)
+    manifest = archive.get("meta", "manifest", {})
+    return str(archive.db_path), manifest.get("board_name", "unknown"), archive.get("meta", "index", [])
 
 
 def normalize_post_inline_images(post, post_index):
@@ -138,25 +121,12 @@ def normalize_thread_inline_images(thread_data, board_path, write=False):
 
 
 def save_thread_json(thread_data, json_path):
-    atomic_write_json(json_path, thread_data, indent=4)
+    Archive(os.path.dirname(os.path.dirname(json_path))).put("threads", thread_data["id"], thread_data)
 
 
 def rebuild_board_html(board_id, board_name, board_rows, board_path):
-    json_dir = os.path.join(board_path, config.JSON_DIR_NAME)
-
-    for thread_meta in board_rows:
-        json_path = os.path.join(json_dir, f"{thread_meta['id']}.json")
-        if not os.path.exists(json_path):
-            continue
-
-        with open(json_path, "r", encoding="utf-8") as f:
-            thread_data = json.load(f)
-
-        html_filename = render_thread_to_html(copy.deepcopy(thread_data), board_path, board_name)
-        thread_meta["html_filename"] = html_filename
-
-    board_url = f"{config.BASE_URL}thread.php?bid={board_id}"
-    render_indices(board_rows, board_path, board_name, board_url)
+    from scraper.step_4_render import render_board
+    render_board(board_id)
 
 
 def repair_board(board_id, write=False, migrate_inline=True, repair_urls=True, rebuild_html=True):
@@ -176,18 +146,18 @@ def repair_board(board_id, write=False, migrate_inline=True, repair_urls=True, r
         "changed": False,
     }
 
-    if not os.path.isdir(json_dir):
+    if not Archive.available(board_path):
         return result
 
-    json_files = sorted([f for f in os.listdir(json_dir) if f.endswith(".json")])
+    archive = Archive(board_path)
+    json_files = [key + ".json" for key, value in archive.items("threads")]
     result["json_files"] = len(json_files)
 
     if migrate_inline:
         for json_filename in json_files:
             json_path = os.path.join(json_dir, json_filename)
             try:
-                with open(json_path, "r", encoding="utf-8") as f:
-                    thread_data = json.load(f)
+                thread_data = archive.get("threads", json_filename[:-5])
             except Exception as exc:
                 logging.warning(f"Failed to load {json_path}: {exc}")
                 continue
@@ -209,14 +179,13 @@ def repair_board(board_id, write=False, migrate_inline=True, repair_urls=True, r
             row_id = row["id"]
             json_path = os.path.join(json_dir, f"{row_id}.json")
 
-            if not os.path.exists(json_path):
+            if archive.get("threads", row_id) is None:
                 result["missing_json"] += 1
                 needs_recrawl = True
                 existing_json = None
             else:
                 try:
-                    with open(json_path, "r", encoding="utf-8") as f:
-                        existing_json = json.load(f)
+                    existing_json = archive.get("threads", row_id)
                 except Exception:
                     result["missing_json"] += 1
                     needs_recrawl = True

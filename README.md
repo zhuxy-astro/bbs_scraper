@@ -1,6 +1,6 @@
 # 北大未名BBS爬虫
 
-本项目旨在抓取并归档北京大学未名BBS论坛上某一版面下的所有帖子内容和元数据，保存在JSON文件中，以及可下载所有附件，并生成一批HTML，方便非技术用户离线浏览和保存。项目代码基本通过拷打Gemini完成。
+本项目旨在抓取并归档北京大学未名BBS论坛上某一版面下的所有帖子内容和元数据，保存在SQLite数据库中，以及可下载所有附件，并生成单文件HTML，方便非技术用户离线浏览和保存。项目代码基本通过拷打Gemini完成。
 
 支持使用北大未名 BBS 账号自动登录后抓取。由于一些版面仍可能要求校园网或 VPN 访问，建议在可正常访问 BBS 的网络环境下使用该爬虫。
 
@@ -42,78 +42,42 @@ BBS_KEEPALIVE=1
 
 登录成功后，程序会把 cookie 缓存在 `.bbs_cookies`。这两个文件已被 `.gitignore` 忽略。
 
+## 存储、迁移与浏览
+
+每个版面及精华区根目录使用一个 `archive.sqlite3` 保存索引、正文、目录树、附件元数据和运行状态。附件继续保存在原来的 `attachments/`。数据库中的记录保留原抓取字段，使用 SQLite 事务更新。
+
+已有归档先执行一次迁移。命令自动发现普通版面和精华区，核对导入值和数据库完整性，保留全部旧文件。已有数据库会校验并跳过，保护迁移后抓取的新内容。
+
+```bash
+python -m scraper.migrate --output-dir output > output/sqlite-migration-report.jsonl
+```
+
+迁移报告列出结果及已导入的旧文件。验收数据、浏览和增量更新后，可以按报告删除旧 CSV、主题 JSON、精华区 entries JSON 和 manifest/failures JSON。旧 HTML 子目录可在新导出验收后清理，保留新的 `html/index.html` 和全部附件。迁移时暂停抓取定时任务，损坏或冲突数据应先处理再重试。
+
+日常浏览直接启动服务，默认只监听本机。在终端停止进程即可关闭服务。
+
+```bash
+python -m scraper.browser --port 8093
+```
+
+打开 `http://127.0.0.1:8093/` 选择归档。各归档沿用 `/<版面ID>/html/index.html`、年份、旧帖子 URL 及 `collections/<目录名>/html/` 路径。可自行配置长期运行的服务和反向代理。
+
+分享时导出单文件 HTML。`html/index.html` 内含该归档的全部目录和文字，通过片段地址在原有页面间导航。附件保持外置，分享时将 `html/` 和同级 `attachments/` 一起打包，读者解压后双击首页。运行时无需数据库、网络或服务。离线导出依赖浏览器启用 JavaScript。
+
 ## 使用方法
 
-该爬虫设计为通过终端按一系列独立的步骤运行，分为四步。
-
-### 步骤 1：抓取版面索引
-
-此步骤逐页读取版面的目录页，以获取版面上所有帖子的列表，并将其元数据保存到 `output/$BOARD_ID` 目录中的 CSV 文件。
+普通版面仍按四个步骤运行，前三步支持 `--mode update` 或 `--mode overwrite`，并支持 `--board_id` 覆盖配置。
 
 ```bash
-python -m scraper.step_1_index [--board_id BOARD_ID] [--mode MODE]
-```
-可选参数（下面其他步骤都一样。例外：第4步无`--mode`参数）：
--   `--board_id`：（可选）覆盖 `config.py` 中的 `BOARD_ID`。
--   `--mode`：（可选）覆盖 `config.py` 中的 `RUN_MODE`。
-
-在`update`模式下，此步骤会从最新帖子开始，获取到上次获取的信息中最晚回复日期的同一天为止。
-
-索引页使用统一的临时错误重试机制。新的 CSV 会先完整抓取并写入临时文件，
-成功后再原子替换；中途页面持续失败时会保留上一份完整 CSV，不会留下或选中
-半成品索引。
-
-### 步骤 2：抓取单个帖子
-
-此步骤读取步骤 1 中创建的 CSV 文件，然后抓取每个帖子的内容，并将其保存为 JSON 文件。这包含了除附件文件之外的所有文本和元数据，可用于纯文本分析。这些文件保存在 `output/$BOARD_ID/jsons/` 目录中。
-
-```bash
-python -m scraper.step_2_thread [--board_id BOARD_ID] [--mode MODE]
+python -m scraper.step_1_index --board_id 1090 --mode update
+python -m scraper.step_2_thread --board_id 1090 --mode update
+python -m scraper.step_3_download_attachments --board_id 1090 --mode update
+python -m scraper.step_4_render --board_id 1090
 ```
 
-如果一些帖子中内置的图片是以base64编码嵌入在正文中的（包括主贴和评论），程序会把这些图片从正文中分离出来，放入附件列表，后续由步骤 3 保存为独立文件。这样可以避免 JSON 文件过大，也更利于后续渲染和更新。
+步骤 1 完整抓取索引后提交数据库。步骤 2 根据 URL、回复数量和最后回复日期决定是否更新主题，抓取失败保留原正文供下次补抓。步骤 3 跳过已有附件并补抓缺失文件。步骤 4 将数据库导出为单文件 HTML，每次重建全部文字。
 
-此步骤会对抓到的页面做额外校验：如果页面缺少 `threadid`、标题、楼层或正文卡片，或者页面中的 `threadid` 与目标 URL 不一致，会自动进行局部重试，并在必要时重建 session。
-
-主题页只使用这一层统一重试，不再叠加整篇主题的外层重复重试。最终失败的
-主题会记录在 `output/$BOARD_ID/thread_failures.json`，下次运行时由于 JSON
-仍然缺失，会自动再次尝试。
-
-在`update`模式下，此步骤只会获取此前没有JSON文件的新帖子，以及那些在步骤 1 中回复数量增加、最后回复时间更新，或者已有 JSON 中 URL 与最新 CSV 不一致的帖子。
-
-### 步骤 3：下载附件（可跳过）
-
-这一步下载所有帖子的所有普通附件（如图片、文档等），并将它们保存在 `output/$BOARD_ID/attachments/` 目录中。附件一般比较大，因此此步骤可选。
-
-```bash
-python -m scraper.step_3_download_attachments [--board_id BOARD_ID] [--mode MODE]
-```
-
-在`update`模式下，此步骤会跳过所有已经存在的附件。
-
-普通附件会自动尝试 4 次，并自动把旧的 `attach*.bdwm.net` 地址映射到当前
-`bbs.pku.edu.cn` 地址。单个附件失败不会中止批次；最终失败记录保存在
-`output/$BOARD_ID/attachment_failures.json`，下次 `update` 会只重新请求
-尚不存在的文件。
-
-对于从正文中分离出来的base64内嵌图片，这一步也会负责把它们保存为独立附件文件，并清理 JSON 中残留的base64内容。
-
-### 步骤 4：渲染 HTML
-
-最后，将json内容渲染成 HTML 文件以供查看。这些帖子保存在`output/$BOARD_ID/html/posts/`下。另外，这一步还会创建一个主 `index.html` 文件（在`output/$BOARD_ID/html/index.html`），以及按年份归档的帖子目录（在`output/$BOARD_ID/html/years/`下），用于浏览所有归档帖子。
-
-```bash
-python -m scraper.step_4_render [--board_id BOARD_ID]
-```
-
-这一步不支持`update`模式，强制渲染所有帖子的HTML。
-
-此步骤完成后，在浏览器中打开 `output/$BOARD_ID/html/index.html` 即可查看所有归档。
-
-每个普通版面归档还会维护 `output/$BOARD_ID/manifest.json`，稳定记录版面
-名称、版面 ID、源 URL、当前 CSV 和各阶段状态。后续步骤优先使用该文件，
-不再依赖拆分 CSV 文件名来推断版面名称。CSV、JSON、manifest、附件及生成的
-HTML 均采用原子写入，降低进程中断造成文件损坏的风险。
+`sync.sh BOARD_ID` 仍顺序运行这四步，可用于每日定时更新和离线导出。登录、网络重试、内嵌图片提取及附件重试规则沿用原实现。
 
 ## 抓取精华区
 
@@ -148,13 +112,12 @@ python -m scraper.collection render --path groups/EXAMPLE_GROUP/MANYATTA
 
 结果默认保存在 `output/collections/groups_EXAMPLE_GROUP_MANYATTA/`：
 
-- `manifest.json`：完整目录树、父子关系、空目录和抓取错误；
-- `entries/`：每篇精华帖的正文、元数据和附件信息；
+- `archive.sqlite3`：完整目录树、父子关系、空目录、抓取错误、正文和附件信息；
 - `attachments/`：下载后的附件；
 - `html/index.html`：离线浏览入口。
 
 `update` 模式仍会重新读取目录树以发现新增、删除或移动的条目；列表时间没有
-变化的已有贴文会复用本地 JSON。若列表时间发生变化，则重新抓取贴文。
+变化的已有贴文会复用数据库正文。若列表时间发生变化，则重新抓取贴文。
 
 更新时可加 `--fast`，先读取根目录，并根据第一层子目录的时间决定是否复用
 整个本地子树；有变化或没有时间的目录仍会递归，根目录直属贴文仍会检查。
@@ -166,7 +129,7 @@ python -m scraper.collection render --path groups/EXAMPLE_GROUP/MANYATTA
 目录页和贴文页遇到临时网络错误时会自动尝试 3 次，附件会尝试 4 次。DNS、
 超时、HTTP 408/429 和服务器 5xx 错误会重试；其他 4xx 错误直接记录。单个
 条目最终失败不会中止整个任务，附件失败详情会保存在
-`attachment_failures.json`，供下次 `update` 定向补抓。
+数据库的附件失败记录，供下次 `update` 定向补抓。
 
 历史附件失败主要来自已停用的旧域名和源站文件缺失；程序会将已知旧地址改写
 到当前站点并清理异常换行，但仍存在改写后返回 404、无法恢复的情况。这些
@@ -177,7 +140,7 @@ python -m scraper.collection render --path groups/EXAMPLE_GROUP/MANYATTA
 
 ## 维修与清理
 
-如果历史输出中存在旧格式的base64内嵌图片，或者想检查并修复 CSV/JSON 的 URL 不一致问题，可以使用：
+如果历史输出中存在旧格式的base64内嵌图片，或者想检查并修复索引与正文的 URL 不一致问题，可以使用：
 
 ```bash
 python -m scraper.repair_outputs --dry_run
@@ -190,14 +153,14 @@ python -m scraper.repair_outputs --board_ids 1090
 -   `--board_ids`：只处理指定版面，多个版面可用逗号分隔。
 
 该脚本会：
--   离线清理旧 JSON 中正文内嵌的base64图片，并把它们统一转换为当前的附件分离格式。
--   检查最新 CSV 与 JSON 的 URL 是否一致；只有在缺失或 URL 不一致时，才会定向重抓对应帖子。
+-   离线清理数据库正文中正文内嵌的base64图片，并把它们统一转换为当前的附件分离格式。
+-   检查当前索引与正文 的 URL 是否一致；只有在缺失或 URL 不一致时，才会定向重抓对应帖子。
 -   在有变更时，重建对应版面的 HTML。
 
 ## 可能存在的问题
 
 - 在`update`模式下，如果一个此前存在的帖子内部的正文或评论被编辑过，可能无法被检测到，因为目前的实现仅通过帖子列表中的回复数量和最后回复（的发表）时间来判断帖子是否有更新。
 
-- 如果在程序运行步骤1生成`csv`索引的过程中，恰好有人发新帖，或挖旧坟，导致每页的内容有错位，可能导致帖子遗漏或重复。
+- 如果在程序运行步骤1抓取索引的过程中，恰好有人发新帖，或挖旧坟，导致每页的内容有错位，可能导致帖子遗漏或重复。
 
 - 少量指向BBS内部的链接，可能没法直接在HTML中点击打开，需要复制链接内容到浏览器地址栏中访问。

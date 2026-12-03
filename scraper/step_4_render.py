@@ -29,7 +29,7 @@ def _decode_link(match):
     return unquote(url)
 
 
-def render_thread_to_html(thread_data, board_path, board_name):
+def render_thread_to_html(thread_data, board_path, board_name, pages=None):
     """Renders a single thread into an HTML file."""
     if not thread_data or not thread_data.get('id'):
         return None
@@ -74,11 +74,14 @@ def render_thread_to_html(thread_data, board_path, board_name):
 
     logging.info(f"Rendering thread HTML to {html_filepath}")
     rendered_html = template.render(thread=thread_data, config=config, board_name=board_name)
-    atomic_write_text(html_filepath, rendered_html, mode=0o644)
+    if pages is not None:
+        pages[f"posts/{html_filename}"] = rendered_html
+    else:
+        atomic_write_text(html_filepath, rendered_html, mode=0o644)
     return html_filename
 
 
-def render_indices(all_threads_metadata, board_path, board_name, board_url):
+def render_indices(all_threads_metadata, board_path, board_name, board_url, pages=None):
     """Renders the main index and per-year index HTML files for a board."""
     if not all_threads_metadata:
         print("No thread metadata to render indices.")
@@ -117,7 +120,10 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
             board_name=board_name,
             year=year
         )
-        atomic_write_text(year_index_filepath, rendered_html, mode=0o644)
+        if pages is not None:
+            pages[f"years/index_{year}.html"] = rendered_html
+        else:
+            atomic_write_text(year_index_filepath, rendered_html, mode=0o644)
 
     # Render the main index file linking to the year files
     main_template = env.get_template('index_main.html')
@@ -130,94 +136,61 @@ def render_indices(all_threads_metadata, board_path, board_name, board_url):
         board_url=board_url,
         update_date=update_date
     )
-    atomic_write_text(main_index_filepath, rendered_main_html, mode=0o644)
+    if pages is not None:
+        pages["index.html"] = rendered_main_html
+    else:
+        atomic_write_text(main_index_filepath, rendered_main_html, mode=0o644)
+
+
+def build_board_pages(board_path, requested=None):
+    from scraper.storage import Archive
+    archive = Archive(board_path, readonly=True)
+    manifest = archive.get("meta", "manifest", {})
+    rows = archive.get("meta", "index", [])
+    pages = {}
+    rendered = []
+    with archive.connect() as db:
+        summaries = {
+            key: (title, post_time)
+            for key, title, post_time in db.execute(
+                "SELECT key, json_extract(value, '$.title'), "
+                "json_extract(value, '$.posts[0].post_time') FROM records WHERE kind='threads'"
+            )
+        }
+    for row in rows:
+        summary = summaries.get(str(row["id"]))
+        if summary is None:
+            continue
+        title, post_time = summary
+        date = post_time.split(" ")[0] if post_time and post_time != "N/A" else "nodate"
+        filename = f"{row['id']}_{date}_{sanitize_filename(title)[:50]}.html"
+        row = dict(row, html_filename=filename)
+        if requested is None or requested == "posts/" + filename or (
+            requested.startswith("posts/") and requested.split("/")[-1].split("_")[0] == str(row["id"])
+        ):
+            thread = archive.get("threads", str(row["id"]))
+            render_thread_to_html(thread, str(board_path), manifest.get("board_name", "unknown"), pages)
+        rendered.append(row)
+    render_indices(rendered, str(board_path), manifest.get("board_name", "unknown"),
+                   manifest.get("source_url", ""), pages)
+    if not pages:
+        pages["index.html"] = "<!doctype html><meta charset=utf-8><p>暂无已归档帖子</p>"
+    return pages
+
+
+def render_board(board_id):
+    from scraper.browser import write_single_html
+    board_path = get_board_path(board_id)
+    return write_single_html(board_path, build_board_pages(board_path))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Step 4: Render HTML files from JSON.")
-    parser.add_argument("--board_id", type=int, default=config.BOARD_ID, help="The board ID.")
+    from scraper.browser import write_single_html
+    parser = argparse.ArgumentParser(description="Export a board as a single offline HTML.")
+    parser.add_argument("--board_id", type=int, default=config.BOARD_ID)
     args = parser.parse_args()
-
-    logging.basicConfig(filename=f'output/{args.board_id}/step_4.log', filemode='w', encoding='utf-8',
-                        level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
-
-    print("--- Running Step 4: Render HTML ---")
-
-    board_path = get_board_path(args.board_id)
-    json_dir = os.path.join(board_path, config.JSON_DIR_NAME)
-
-    if not os.path.isdir(json_dir):
-        print(f"JSON directory not found at {json_dir}. Please run Step 2 first.")
-        return 1
-
-    manifest = load_board_manifest(board_path)
-    # We need the CSV to generate the index.html with all metadata.
-    csv_filepath = None
-    try:
-        manifest_csv = manifest.get('latest_csv')
-        if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
-            csv_filepath = os.path.join(board_path, manifest_csv)
-        else:
-            csv_files = [f for f in os.listdir(board_path) if f.endswith('.csv')]
-            if not csv_files:
-                print(f"Error: No CSV file found in {board_path} to build the index. Please run Step 1 first.")
-                return 1
-            csv_filepath = os.path.join(board_path, sorted(csv_files, reverse=True)[0])
-    except Exception as e:
-        print(f"Error finding latest CSV file: {e}")
-        return 1
-
-    board_name = manifest.get('board_name')
-    if not board_name:
-        try:
-            board_name = os.path.basename(csv_filepath).split('_')[1]
-        except IndexError:
-            board_name = "unknown"
-
-    with open(csv_filepath, 'r', encoding='utf-8') as f:
-        full_thread_list = list(csv.DictReader(f))
-
-    print(f"Found {len(full_thread_list)} threads in the CSV index.")
-
-    rendered_threads = []
-    with alive_bar(len(full_thread_list)) as bar:
-        for i, thread_meta in enumerate(full_thread_list):
-            logging.info(f"\n--- Rendering thread {i + 1}/{len(full_thread_list)}: {thread_meta['title']} ---")
-            json_filepath = os.path.join(json_dir, f"{thread_meta['id']}.json")
-
-            if not os.path.exists(json_filepath):
-                logging.warning(f"Warning: JSON file not found for thread {thread_meta['id']}. Skipping.")
-                bar()
-                continue
-
-            with open(json_filepath, 'r', encoding='utf-8') as f:
-                thread_data = json.load(f)
-
-            html_filename = render_thread_to_html(thread_data, board_path, board_name)
-
-            # Add the generated html_filename to the dict so the index can use it
-            thread_meta['html_filename'] = html_filename
-            rendered_threads.append(thread_meta)
-            bar()
-
-    board_url = urljoin(config.BASE_URL, f"thread.php?bid={args.board_id}")
-    render_indices(rendered_threads, board_path, board_name, board_url)
-    update_board_manifest(
-        board_path,
-        args.board_id,
-        board_name=board_name,
-        source_url=board_url,
-        latest_csv=csv_filepath,
-        stage='render',
-        status='complete',
-        details={
-            'indexed_threads': len(full_thread_list),
-            'rendered_threads': len(rendered_threads),
-            'missing_json': len(full_thread_list) - len(rendered_threads),
-        },
-    )
-
-    print("\nStep 4 finished!")
+    render_board(args.board_id)
+    return 0
 
 
 if __name__ == '__main__':

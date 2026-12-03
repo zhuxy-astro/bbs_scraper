@@ -13,6 +13,7 @@ from scraper.collection import (
     parse_article_page,
     parse_directory_page,
     render_collection,
+    build_collection_pages,
     normalize_attachment_url,
     fetch_with_retry,
     FetchRetryError,
@@ -190,6 +191,39 @@ class CollectionParserTests(unittest.TestCase):
             0,
         )
 
+    def test_migration_preserves_collection_article_and_attachment_paths(self):
+        from pathlib import Path
+        from scraper.migrate import migrate_directory
+        from scraper.storage import Archive
+        from scraper.collection import _prepare_article_html
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp)
+            (target / "entries").mkdir()
+            (target / "attachments" / "article").mkdir(parents=True)
+            image = target / "attachments" / "article" / "photo.jpg"
+            image.write_bytes(b"existing image bytes")
+            manifest = {"root_path": "groups/example", "nodes": {"empty": {"children": []}}}
+            article = {
+                "id": "article", "url": "https://bbs.pku.edu.cn/v2/collection-read.php",
+                "content": '<img src="https://bbs.pku.edu.cn/attach/photo.jpg">',
+                "attachments": [{"url": "https://bbs.pku.edu.cn/attach/photo.jpg",
+                                 "filename": "photo.jpg", "saved": True,
+                                 "local_filename": "photo.jpg"}],
+            }
+            (target / "manifest.json").write_text(json.dumps(manifest))
+            (target / "entries" / "article.json").write_text(json.dumps(article))
+            self.assertEqual(migrate_directory(target)["status"], "verified")
+            store = Archive(target)
+            self.assertEqual(store.get("meta", "manifest"), manifest)
+            self.assertEqual(store.get("articles", "article"), article)
+            prepared = _prepare_article_html(store.get("articles", "article"), str(target))
+            self.assertIn('../../attachments/article/photo.jpg', prepared["content"])
+            self.assertTrue(prepared["attachments"][0]["exists"])
+            self.assertEqual(image.read_bytes(), b"existing image bytes")
+            store.put("articles", "article", {**article, "content": "new"})
+            migrate_directory(target)
+            self.assertEqual(store.get("articles", "article")["content"], "new")
+
     def test_render_preserves_empty_folder(self):
         root_path = "groups/EXAMPLE_GROUP/MANYATTA"
         root = node_id(root_path)
@@ -259,22 +293,21 @@ class CollectionParserTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             target = os.path.join(temp, "groups_EXAMPLE_GROUP_MANYATTA")
-            os.makedirs(os.path.join(target, "entries"))
-            with open(os.path.join(target, "manifest.json"), "w", encoding="utf-8") as file:
-                json.dump(manifest, file, ensure_ascii=False)
-            with open(
-                os.path.join(target, "entries", f"{article_id}.json"),
-                "w",
-                encoding="utf-8",
-            ) as file:
-                json.dump(article, file, ensure_ascii=False)
+            from scraper.storage import Archive
+            store = Archive(target)
+            store.put("meta", "manifest", manifest)
+            store.put("articles", article_id, article)
+            _, pages = build_collection_pages(root_path, temp)
+            self.assertIn("这个文件夹是空的", pages[f"folders/{empty}.html"])
+            self.assertIn("正文", pages[f"posts/{article_id}.html"])
             index = render_collection(root_path, temp)
             self.assertTrue(os.path.exists(index))
-            with open(
-                os.path.join(target, "html", "folders", f"{empty}.html"),
-                encoding="utf-8",
-            ) as file:
-                self.assertIn("这个文件夹是空的", file.read())
+            with open(index, encoding="utf-8") as file:
+                exported = file.read()
+            self.assertIn("这个文件夹是空的", exported)
+            self.assertIn("正文", exported)
+            self.assertFalse(os.path.exists(os.path.join(target, "html", "posts")))
+
 
 
 if __name__ == "__main__":

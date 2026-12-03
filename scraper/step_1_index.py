@@ -1,3 +1,4 @@
+from scraper.storage import Archive
 # scraper/step_1_index.py
 import argparse
 import csv
@@ -126,38 +127,12 @@ def main():
 
     # --- Merged Crawl and Save Logic ---
 
-    existing_csv_file = None
+    archive = Archive(board_path)
+    existing_rows = archive.get("meta", "index", [])
     last_update_time = None
-    if args.mode == "update":
-        try:
-            manifest_csv = load_board_manifest(board_path).get("latest_csv")
-            if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
-                existing_csv_file = os.path.join(board_path, manifest_csv)
-            else:
-                csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
-                if csv_files:
-                    existing_csv_file = os.path.join(
-                        board_path, sorted(csv_files, reverse=True)[0]
-                    )
-            if existing_csv_file:
-                with open(existing_csv_file, "r", encoding="utf-8") as f:
-                    last_update_str = next(csv.DictReader(f))["last_reply_date"]
-                print(f"Update mode: Last update date found is {last_update_str}")
-                if " " in last_update_str:
-                    last_update_time = datetime.strptime(
-                        last_update_str, "%Y-%m-%d %H:%M:%S"
-                    )
-                else:
-                    last_update_time = datetime.strptime(last_update_str, "%Y-%m-%d")
-        except Exception as e:
-            print(
-                f"Could not determine last update date: {e}. Defaulting to overwrite."
-            )
-            args.mode = "overwrite"
-
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    new_csv_filename = f"{args.board_id}_{board_name}_{timestamp}.csv"
-    new_csv_filepath = os.path.join(board_path, new_csv_filename)
+    if args.mode == "update" and existing_rows:
+        last_update_str = max(row["last_reply_date"] for row in existing_rows)
+        last_update_time = datetime.fromisoformat(last_update_str)
 
     fieldnames = [
         "id",
@@ -271,37 +246,22 @@ def main():
         print("Index crawl did not reach a safe completion point; output preserved.")
         return 1
 
-    # In update mode, merge old data
-    if args.mode == "update" and existing_csv_file:
-        print(f"Merging with old data from {existing_csv_file}")
-        with open(existing_csv_file, "r", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                if row["id"] not in newly_crawled_threads:
-                    newly_crawled_threads[row["id"]] = row
-
-        all_threads = sorted(
-            newly_crawled_threads.values(),
-            key=lambda x: x["last_reply_date"],
-            reverse=True,
-        )
-
-    else:
-        all_threads = list(newly_crawled_threads.values())
-
-    atomic_write_csv(new_csv_filepath, fieldnames, all_threads)
+    if args.mode == "update":
+        for row in existing_rows:
+            newly_crawled_threads.setdefault(row["id"], row)
+    all_threads = sorted(newly_crawled_threads.values(), key=lambda row: row["last_reply_date"], reverse=True)
+    archive.put("meta", "index", all_threads)
     update_board_manifest(
         board_path,
         args.board_id,
         board_name=board_name,
         source_url=urljoin(config.BASE_URL, f"thread.php?bid={args.board_id}"),
-        latest_csv=new_csv_filepath,
         stage="index",
         status="complete",
         details={"pages": page_num, "threads": len(all_threads), "mode": args.mode},
     )
 
-    print(f"\nStep 1 finished successfully. Final CSV saved to: {new_csv_filepath}\n")
+    print(f"\nStep 1 finished successfully. Index saved to: {archive.db_path}\n")
 
 
 if __name__ == "__main__":

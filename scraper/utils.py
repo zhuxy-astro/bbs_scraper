@@ -310,6 +310,9 @@ def atomic_write_csv(path, fieldnames, rows):
 
 
 def load_board_manifest(board_path):
+    from scraper.storage import Archive
+    if Archive.available(board_path):
+        return Archive(board_path).get("meta", "manifest", {})
     path = os.path.join(board_path, "manifest.json")
     if not os.path.exists(path):
         return {}
@@ -330,32 +333,35 @@ def update_board_manifest(
     status=None,
     details=None,
 ):
-    manifest = load_board_manifest(board_path)
-    manifest.update(
-        {
-            "format_version": 1,
-            "archive_type": "board",
-            "board_id": str(board_id),
-        }
-    )
-    if board_name:
-        manifest["board_name"] = board_name
-    if source_url:
-        manifest["source_url"] = source_url
-    if latest_csv:
-        manifest["latest_csv"] = os.path.basename(latest_csv)
-    manifest["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    if stage:
-        stages = manifest.setdefault("stages", {})
-        stage_data = {
-            "status": status or "complete",
-            "updated_at": manifest["updated_at"],
-        }
-        if details:
-            stage_data.update(details)
-        stages[stage] = stage_data
-    atomic_write_json(os.path.join(board_path, "manifest.json"), manifest)
-    return manifest
+    from scraper.storage import Archive
+    previous = load_board_manifest(board_path)
+    def change(current):
+        manifest = current if current is not None else previous
+        manifest.update(
+            {
+                "format_version": 1,
+                "archive_type": "board",
+                "board_id": str(board_id),
+            }
+        )
+        if board_name:
+            manifest["board_name"] = board_name
+        if source_url:
+            manifest["source_url"] = source_url
+        if latest_csv:
+            manifest["latest_csv"] = os.path.basename(latest_csv)
+        manifest["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        if stage:
+            stages = manifest.setdefault("stages", {})
+            stage_data = {
+                "status": status or "complete",
+                "updated_at": manifest["updated_at"],
+            }
+            if details:
+                stage_data.update(details)
+            stages[stage] = stage_data
+        return manifest
+    return Archive(board_path).update("meta", "manifest", change)
 
 
 def normalize_attachment_url(url):

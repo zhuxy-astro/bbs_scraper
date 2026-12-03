@@ -1,3 +1,4 @@
+from scraper.storage import Archive
 # scraper/step_2_thread.py
 import argparse
 from alive_progress import alive_bar
@@ -310,16 +311,13 @@ def crawl_thread(thread_url, thread_id):
     return thread_data
 
 
-def save_thread_to_json(thread_data, board_path):
-    """Saves the crawled thread data to a JSON file."""
+def save_thread(thread_data, board_path):
+    """Commit a complete crawled thread to SQLite."""
     if not thread_data or not thread_data.get("id"):
         return None
-    json_dir = os.path.join(board_path, config.JSON_DIR_NAME)
-    os.makedirs(json_dir, exist_ok=True)
-    json_filepath = os.path.join(json_dir, f"{thread_data['id']}.json")
-    logging.info(f"Saving thread to {json_filepath}")
-    atomic_write_json(json_filepath, thread_data, indent=4)
-    return json_filepath
+    archive = Archive(board_path)
+    archive.put("threads", thread_data["id"], thread_data)
+    return str(archive.db_path)
 
 
 def is_existing_thread_current(thread_meta, existing_json):
@@ -358,7 +356,7 @@ def main():
         "--board_id",
         type=int,
         default=config.BOARD_ID,
-        help="The board ID, used to find the latest CSV if --csv_file is not provided.",
+        help="The board ID for the SQLite archive.",
     )
     parser.add_argument(
         "--mode",
@@ -375,58 +373,27 @@ def main():
     print("--- Running Step 2: Crawl Individual Threads ---")
 
     board_path = get_board_path(args.board_id)
-    csv_filepath = args.csv_file
-
-    if not csv_filepath:
-        try:
-            manifest_csv = load_board_manifest(board_path).get("latest_csv")
-            if manifest_csv and os.path.exists(os.path.join(board_path, manifest_csv)):
-                csv_filepath = os.path.join(board_path, manifest_csv)
-            else:
-                csv_files = [f for f in os.listdir(board_path) if f.endswith(".csv")]
-                if not csv_files:
-                    print(
-                        f"Error: No CSV file found in {board_path}. Please run Step 1 first."
-                    )
-                    return 1
-                csv_filepath = os.path.join(
-                    board_path, sorted(csv_files, reverse=True)[0]
-                )
-            print(f"Found latest CSV: {csv_filepath}")
-        except Exception as e:
-            print(f"Error finding latest CSV file: {e}")
-            return 1
-
-    if not os.path.exists(csv_filepath):
-        print(f"Error: CSV file not found at {csv_filepath}")
+    archive = Archive(board_path)
+    if args.csv_file:
+        with open(args.csv_file, encoding="utf-8") as file:
+            all_threads = list(csv.DictReader(file))
+        archive.put("meta", "index", all_threads)
+    else:
+        all_threads = archive.get("meta", "index", [])
+    if not all_threads:
+        print("No index in SQLite. Run migration or Step 1 first.")
         return 1
-
-    with open(csv_filepath, "r", encoding="utf-8") as f:
-        all_threads = list(csv.DictReader(f))
-
-    # --- New Summary, Retry, and Smart Update Logic ---
-
     threads_to_process = []
     skipped_count = 0
-    json_dir = os.path.join(board_path, config.JSON_DIR_NAME)
-    os.makedirs(json_dir, exist_ok=True)
-
-    # Smart filtering for update mode
     for thread_meta in all_threads:
-        json_filepath = os.path.join(json_dir, f"{thread_meta['id']}.json")
-        if os.path.exists(json_filepath) and args.mode == "update":
+        existing = archive.get("threads", thread_meta["id"])
+        if existing and args.mode == "update":
             try:
-                with open(json_filepath, "r", encoding="utf-8") as f:
-                    existing_json = json.load(f)
-
-                if is_existing_thread_current(thread_meta, existing_json):
+                if is_existing_thread_current(thread_meta, existing):
                     skipped_count += 1
                     continue
-            except (json.JSONDecodeError, KeyError, ValueError, IndexError) as e:
-                logging.warning(
-                    f"Warning: Could not validate existing JSON for thread {thread_meta['id']}. Re-crawling. Error: {e}"
-                )
-
+            except (KeyError, ValueError, IndexError):
+                logging.warning("Invalid stored metadata for %s", thread_meta["id"])
         threads_to_process.append(thread_meta)
 
     total_in_csv = len(all_threads)
@@ -447,20 +414,13 @@ def main():
                     }
                 )
             else:
-                save_thread_to_json(thread_data, board_path)
+                save_thread(thread_data, board_path)
             bar()
 
-    failure_path = os.path.join(board_path, "thread_failures.json")
-    if final_failed_threads:
-        atomic_write_json(
-            failure_path,
-            {
-                "updated_at": datetime.now().isoformat(timespec="seconds"),
-                "failures": final_failed_threads,
-            },
-        )
-    elif os.path.exists(failure_path):
-        os.remove(failure_path)
+    archive.put("meta", "thread_failures", {
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "failures": final_failed_threads,
+    })
     success_count = total_to_crawl - len(final_failed_threads)
     final_failed_ids = [meta["id"] for meta in final_failed_threads]
     update_board_manifest(
@@ -479,7 +439,7 @@ def main():
 
     print("\n" + "=" * 25)
     print("--- Crawl Summary ---")
-    print(f"Total threads in CSV:   {total_in_csv}")
+    print(f"Total indexed threads:   {total_in_csv}")
     print(f"Already existed:        {skipped_count}")
     print(f"Attempted to crawl:     {total_to_crawl}")
     print(f"Successfully crawled:   {success_count}")
